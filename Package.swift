@@ -9,7 +9,8 @@ let package = Package(
         .library(name: "FPVUI", targets: ["FPVUI"]),
     ],
     targets: [
-        .target(name: "FPVKit"),
+        // OpenOSV's D-Log M look, with its licence (Apache-2.0).
+        .target(name: "FPVKit", resources: [.copy("OpenOSV")]),
         .target(name: "FPVUI", dependencies: ["FPVKit"]),
         .executableTarget(name: "fpvcli", dependencies: ["FPVKit"]),
         // The Command Line Tools lack the overlay that joins Testing and Foundation, so the tests go without it.

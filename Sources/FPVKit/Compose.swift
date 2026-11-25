@@ -37,9 +37,11 @@ public struct Built: @unchecked Sendable {
 }
 
 struct LensSpec {
-    var lens: Int
-    /// The camera's small copy holds both lenses side by side; the full recording has a track for each.
-    var sideBySide: Bool
+    /// The front lens's track, when the recording has a track for each lens. Otherwise the layer's
+    /// own track holds both, side by side.
+    var front: CMPersistentTrackID?
+    var rig: Rig
+    var color: ColorMode?
     var keys: [(Double, Framing)]
     /// The camera's own clock at the start of the stretch, which the key frames are timed on.
     var clockAtStart: Double
@@ -71,55 +73,167 @@ final class SceneInstruction: NSObject, AVVideoCompositionInstructionProtocol {
             layer.lens?.clockAtStart += shiftedBy
             return layer
         }
-        requiredSourceTrackIDs = layers.map { NSNumber(value: $0.track) }
+        requiredSourceTrackIDs = layers.flatMap { [$0.track] + ($0.lens?.front.map { [$0] } ?? []) }.map { NSNumber(value: $0) }
     }
 }
 
-// MARK: - Drawing a frame
+// MARK: - The Osmo 360's two lenses
 
-/// Flattens part of a fisheye lens picture. For each point of the flat picture it finds the
-/// direction that point looks in, turns it by the yaw and pitch, and reads the lens picture
-/// where an equidistant fisheye puts that direction.
-private let flatKernel = CIWarpKernel(source: """
-kernel vec2 flatten(vec2 size, vec2 origin, float lens, vec2 tanHalf, vec4 turn, float lensHalf) {
-    vec2 n = destCoord() / size * 2.0 - 1.0;
-    // Outside the picture, read from far outside the lens picture, where there is nothing.
-    if (abs(n.x) > 1.0 || abs(n.y) > 1.0) { return vec2(-100000.0); }
-    vec3 ray = normalize(vec3(n.x * tanHalf.x, n.y * tanHalf.y, 1.0));
-    float y1 = ray.y * turn.z + ray.z * turn.w;
-    float z1 = ray.z * turn.z - ray.y * turn.w;
-    float x2 = ray.x * turn.x + z1 * turn.y;
-    float z2 = z1 * turn.x - ray.x * turn.y;
-    float r = acos(clamp(z2, -1.0, 1.0)) / lensHalf;
-    float len = length(vec2(x2, y1));
-    vec2 dir = len > 0.0 ? vec2(x2, y1) / len : vec2(0.0);
-    return origin + vec2(0.5 * lens) + dir * r * 0.5 * lens;
+/// What to make of the sphere around the Osmo 360: a flat picture looking one way, or the whole
+/// sphere unrolled, with where the front lens looks in the middle and straight up at the top.
+public enum Projection: Sendable {
+    case flat(Framing)
+    case panorama
+}
+
+/// One moment of an Osmo 360 recording: its lens pictures as decoded, and what the camera says about them.
+public struct Sphere: @unchecked Sendable {
+    /// A picture for each lens, back then front, or one picture with both side by side.
+    let frames: [CVPixelBuffer]
+    let rig: Rig
+    let color: ColorMode?
+
+    /// `projection` drawn `size` big, colour corrected.
+    func image(_ projection: Projection, size: CGSize) -> CIImage {
+        // D-Log M is corrected from the values as recorded, so it is read without colour management.
+        let log = color == .dLogM
+        let pictures = frames.prefix(2).map { CIImage(cvPixelBuffer: $0, options: log ? [.colorSpace: NSNull()] : nil) }
+        guard let first = pictures.first else { return CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size)) }
+        var lenses = pictures.map { ($0, $0.extent) }
+        if pictures.count == 1, first.extent.width > first.extent.height * 1.5 {
+            let (left, right) = first.extent.divided(atDistance: first.extent.width / 2, from: .minXEdge)
+            lenses = [(first, left), (first, right)]
+        }
+        let out = stitch(lenses, rig: rig, projection: projection, size: size)
+        return log ? graded(out) : out
+    }
+
+    /// `projection` as a picture `width` pixels across and `aspect` times as wide as it is tall.
+    public func picture(_ projection: Projection, width: CGFloat, aspect: Double) -> CGImage? {
+        let size = CGSize(width: width, height: (width / aspect).rounded())
+        return Compositor.context.createCGImage(image(projection, size: size), from: CGRect(origin: .zero, size: size))
+    }
+}
+
+/// For each point of the picture made, the direction it looks in; then, for each lens, where its
+/// picture shows that direction and how much to trust it there. The two are mixed by that trust,
+/// which falls to nothing over the last 4 degrees of what a lens sees. The lens model and the
+/// usable field of view (195.18 degrees) are OpenOSV's (docs/GEOMETRY.md).
+private let stitchKernel = CIKernel(source: """
+vec3 onLens(vec3 d, vec4 pin, vec4 k, float k5, vec2 edge) {
+    float t = atan(length(d.xy), d.z);
+    float t2 = t * t;
+    float r = t * (1.0 + t2 * (k.x + t2 * (k.y + t2 * (k.z + t2 * (k.w + t2 * k5)))));
+    float len = length(d.xy);
+    vec2 dir = len > 0.0 ? d.xy / len : vec2(0.0);
+    return vec3(pin.z + pin.x * r * dir.x, pin.w - pin.y * r * dir.y, 1.0 - smoothstep(edge.x, edge.y, t));
+}
+float inside(vec2 p, vec4 box) { return step(box.x, p.x) * step(box.y, p.y) * step(p.x, box.z) * step(p.y, box.w); }
+kernel vec4 stitch(sampler a, sampler b, vec2 size, float panorama, vec2 tanHalf, vec2 edge,
+                   vec3 a0, vec3 a1, vec3 a2, vec4 aPin, vec4 aK, float aK5, vec4 aBox,
+                   vec3 b0, vec3 b1, vec3 b2, vec4 bPin, vec4 bK, float bK5, vec4 bBox) {
+    vec2 p = destCoord() / size;
+    vec3 ray;
+    if (panorama > 0.5) {
+        float lon = (p.x - 0.5) * 6.28318531;
+        float lat = (p.y - 0.5) * 3.14159265;
+        ray = vec3(sin(lon) * cos(lat), cos(lon) * cos(lat), sin(lat));
+    } else {
+        vec2 n = p * 2.0 - 1.0;
+        ray = normalize(vec3(n.x * tanHalf.x, 1.0, n.y * tanHalf.y));
+    }
+    vec3 pa = onLens(vec3(dot(a0, ray), dot(a1, ray), dot(a2, ray)), aPin, aK, aK5, edge);
+    vec3 pb = onLens(vec3(dot(b0, ray), dot(b1, ray), dot(b2, ray)), bPin, bK, bK5, edge);
+    float wa = pa.z * inside(pa.xy, aBox);
+    float wb = pb.z * inside(pb.xy, bBox);
+    vec4 sum = (wa > 0.0 ? sample(a, samplerTransform(a, pa.xy)) * wa : vec4(0.0))
+             + (wb > 0.0 ? sample(b, samplerTransform(b, pb.xy)) * wb : vec4(0.0));
+    return wa + wb > 0.0 ? vec4(sum.rgb / (wa + wb), 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
 }
 """)
 
-/// The flat picture `framing` gives from a lens picture. `origin` and `lens` say where the round
-/// lens picture is in `image` and how many pixels across it is.
-func flatten(_ image: CIImage, origin: CGPoint, lens: CGFloat, framing: Framing, size: CGSize) -> CIImage {
-    var (image, origin, lens) = (image, origin, lens)
-    // Bring a much larger lens picture down first, or reading it sparsely makes it shimmer.
-    let wanted = max(1024, size.width * 2.5)
-    if lens > wanted * 1.2 {
-        let k = wanted / lens
-        image = image.transformed(by: CGAffineTransform(scaleX: k, y: k))
-        (origin, lens) = (CGPoint(x: origin.x * k, y: origin.y * k), lens * k)
+/// The view `projection` asks for, from the lens pictures: each is an image and the part of it
+/// that lens fills, back lens first.
+func stitch(_ lenses: [(CIImage, CGRect)], rig: Rig, projection: Projection, size: CGSize) -> CIImage {
+    var lenses = lenses
+    // Bring much larger lens pictures down first, or reading them sparsely makes them shimmer.
+    let side = lenses[0].1.width, wanted = max(1024, size.width * 2.5)
+    let k = side > wanted * 1.2 ? wanted / side : 1
+    if k < 1 { lenses = lenses.map { ($0.0.transformed(by: CGAffineTransform(scaleX: k, y: k)), $0.1.applying(CGAffineTransform(scaleX: k, y: k))) } }
+    // Where the view looks, on the body: turned right by the yaw after being tilted up by the pitch.
+    var turn = [[1.0, 0, 0], [0, 1, 0], [0, 0, 1]], tanHalf = CGPoint.zero
+    if case .flat(let f) = projection {
+        let (y, p) = (rad(-f.yaw), rad(f.pitch))
+        turn = times([[cos(y), -sin(y), 0], [sin(y), cos(y), 0], [0, 0, 1]], [[1, 0, 0], [0, cos(p), -sin(p)], [0, sin(p), cos(p)]])
+        tanHalf = CGPoint(x: tan(rad(f.fov) / 2), y: tan(rad(verticalFOV(f.fov, aspect: Double(size.width / size.height))) / 2))
+    }
+    let limit = rad(195.18) / 2
+    var arguments: [Any] = [lenses[0].0, (lenses.count > 1 ? lenses[1] : lenses[0]).0, CIVector(x: size.width, y: size.height),
+                            projection.isPanorama ? 1 : 0, CIVector(cgPoint: tanHalf), CIVector(x: limit - rad(4), y: limit)]
+    for i in 0..<2 {
+        let lens = rig.lenses[min(i, rig.lenses.count - 1)]
+        guard i < lenses.count else { arguments += [CIVector(x: 0, y: 0, z: 1), CIVector(x: 0, y: 0, z: 1), CIVector(x: 0, y: 0, z: 1),
+                                                    CIVector(x: 0, y: 0, z: 0, w: 0), CIVector(x: 0, y: 0, z: 0, w: 0), 0, CIVector(x: 0, y: 0, z: -1, w: -1)]; break }
+        let box = lenses[i].1, whole = box.width / k
+        // The lens picture is the middle of the calibration frame, scaled; the frame counts rows down from the
+        // top. A picture half as tall as it is wide is the bottom half (measured on 3840 by 1920 recordings).
+        let s = rig.scale(side: whole) * k, middle = rig.frame / 2
+        let rows = times(lens.rows, turn).map { CIVector(x: $0[0], y: $0[1], z: $0[2]) }
+        arguments += rows + [
+            CIVector(x: lens.fx * s, y: lens.fy * s, z: box.midX + (lens.cx - middle) * s, w: box.minY + box.width / 2 - (lens.cy - middle) * s),
+            CIVector(x: lens.k[0], y: lens.k[1], z: lens.k[2], w: lens.k[3]), lens.k[4],
+            CIVector(x: box.minX + 1, y: box.minY + 1, z: box.maxX - 1, w: box.maxY - 1),
+        ]
     }
     let area = CGRect(origin: .zero, size: size)
-    let around = CGRect(x: origin.x, y: origin.y, width: lens, height: lens)
-    let half = rad(framing.fov) / 2, halfTall = rad(verticalFOV(framing.fov, aspect: Double(size.width / size.height))) / 2
-    let yaw = rad(framing.yaw), pitch = rad(framing.pitch)
-    guard let kernel = flatKernel, let out = kernel.apply(extent: area, roiCallback: { _, _ in around }, image: image, arguments: [
-        CIVector(x: size.width, y: size.height), CIVector(x: origin.x, y: origin.y), lens,
-        CIVector(x: tan(half), y: tan(halfTall)), CIVector(x: cos(yaw), y: sin(yaw), z: cos(pitch), w: sin(pitch)), rad(fisheyeFOV) / 2,
-    ]) else {
-        // Without the kernel, show the middle of the lens rather than nothing.
-        return place(image.cropped(to: around), in: area, cover: true)
-    }
+    let regions = lenses.map { $0.1.insetBy(dx: -2, dy: -2) }
+    guard let kernel = stitchKernel,
+          let out = kernel.apply(extent: area, roiCallback: { i, _ in regions[min(Int(i), regions.count - 1)] }, arguments: arguments)
+    else { return CIImage(color: .black).cropped(to: area) }
     return out.cropped(to: area)
+}
+
+private extension Projection {
+    var isPanorama: Bool { if case .panorama = self { true } else { false } }
+}
+
+private func times(_ a: [[Double]], _ b: [[Double]]) -> [[Double]] {
+    a.map { row in (0..<3).map { j in (0..<3).reduce(0) { $0 + row[$1] * b[$1][j] } } }
+}
+
+/// DJI's look for D-Log M as OpenOSV fits it: from the values the camera recorded to Rec.709.
+private let dLogMLook: (size: Int, data: Data)? = Bundle.module
+    .url(forResource: "DJI_Osmo_DLogM_to_Rec709_DJI_Look", withExtension: "cube", subdirectory: "OpenOSV").flatMap(readCube)
+
+/// D-Log M values as recorded, colour corrected and turned into ordinary Rec.709 pictures.
+func graded(_ image: CIImage) -> CIImage {
+    guard let look = dLogMLook else { return image }
+    return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": look.size, "inputCubeData": look.data])
+        .matchedToWorkingSpace(from: Compositor.colors) ?? image
+}
+
+/// A .cube file as CIColorCube takes it: how many steps a side, and RGBA floats with red changing fastest.
+func readCube(_ url: URL) -> (size: Int, data: Data)? {
+    guard var text = try? Data(contentsOf: url) else { return nil }
+    text.append(0)
+    var size = 0, values: [Float] = []
+    text.withUnsafeBytes { raw in
+        var p = raw.baseAddress!.assumingMemoryBound(to: CChar.self)
+        while p.pointee != 0 {
+            if strncmp(p, "LUT_3D_SIZE", 11) == 0 {
+                size = strtol(p + 11, nil, 10)
+                values.reserveCapacity(size * size * size * 4)
+            } else if isdigit(Int32(p.pointee)) != 0 || p.pointee == 0x2d || p.pointee == 0x2e {
+                var at: UnsafeMutablePointer<CChar>? = UnsafeMutablePointer(mutating: p)
+                for _ in 0..<3 { values.append(strtof(at!, &at)) }
+                values.append(1)
+            }
+            while p.pointee != 0 && p.pointee != 0x0a { p += 1 }
+            if p.pointee == 0x0a { p += 1 }
+        }
+    }
+    guard size > 1, values.count == size * size * size * 4 else { return nil }
+    return (size, values.withUnsafeBufferPointer { Data(buffer: $0) })
 }
 
 /// Scale `image` into `rect`: whole with bars, or filling it with the overflow cropped.
@@ -140,7 +254,8 @@ final class Compositor: NSObject, AVVideoCompositing {
     private let queue = DispatchQueue(label: "fpv.compositor", qos: .userInitiated)
 
     let sourcePixelBufferAttributes: [String: Any]? = [
-        kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange],
+        // Ten bits, so that the flat D-Log M recordings do not band once their colour is corrected.
+        kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange],
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
     let requiredPixelBufferAttributesForRenderContext: [String: Any] = [
@@ -168,9 +283,9 @@ final class Compositor: NSObject, AVVideoCompositing {
                 let rect = CGRect(x: layer.rect.minX * size.width, y: (1 - layer.rect.maxY) * size.height,
                                   width: layer.rect.width * size.width, height: layer.rect.height * size.height).integral
                 if let lens = layer.lens {
-                    let across = lens.sideBySide ? image.extent.width / 2 : image.extent.width
-                    image = flatten(image, origin: CGPoint(x: lens.sideBySide ? CGFloat(lens.lens) * across : 0, y: 0), lens: across,
-                                    framing: framing(at: lens.clockAtStart + into, in: lens.keys), size: rect.size)
+                    let front = lens.front.flatMap { request.sourceFrame(byTrackID: $0) }
+                    image = Sphere(frames: [buffer] + (front.map { [$0] } ?? []), rig: lens.rig, color: lens.color)
+                        .image(.flat(framing(at: lens.clockAtStart + into, in: lens.keys)), size: rect.size)
                 }
                 let placed = place(image, in: rect, cover: layer.cover)
                 if let p = layer.picture, p.width < 0.99 {
@@ -219,11 +334,13 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
         opened[url] = found
         return found
     }
-    var tracks: [Role: AVMutableCompositionTrack] = [:]
-    func track(_ role: Role) -> AVMutableCompositionTrack {
-        if let have = tracks[role] { return have }
+    struct Slot: Hashable { var role: Role, front = false }
+    var tracks: [Slot: AVMutableCompositionTrack] = [:]
+    /// The track a picture goes in. An Osmo 360's front lens has a second one when its recording has a track for it.
+    func track(_ role: Role, front: Bool = false) -> AVMutableCompositionTrack {
+        if let have = tracks[Slot(role: role, front: front)] { return have }
         let made = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!
-        tracks[role] = made
+        tracks[Slot(role: role, front: front)] = made
         return made
     }
     var sound: AVMutableCompositionTrack?
@@ -239,11 +356,19 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
         if sound == nil { sound = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) }
         return try put(sound!, source, from: from, length: length, at: at, limit: limit) > 0
     }
-    /// The lens picture to use from an Osmo 360 recording: a track of its own in the full
-    /// recording, half of the one picture in the small copy.
-    func lensTrack(_ found: Opened, lens: Int?) -> (AVAssetTrack?, Bool) {
-        guard let lens else { return (found.video.first, false) }
-        return found.video.count > 1 ? (found.video[min(lens, found.video.count - 1)], false) : (found.video.first, true)
+    /// Lay in a camera's picture. The full recording of an Osmo 360 has a track for each lens, and
+    /// both go in; its small copy has both lenses side by side in one.
+    func lay(_ found: Opened, _ source: Source, from: Double, length: Double, at: CMTime, limit: Double, floor: Double = 0) throws -> Double {
+        guard let back = found.video.first else { return 0 }
+        if source == .osmo360, found.video.count > 1 {
+            _ = try put(track(.camera(source), front: true), found.video[1], from: from, length: length, at: at, limit: limit, floor: floor)
+        }
+        return try put(track(.camera(source)), back, from: from, length: length, at: at, limit: limit, floor: floor)
+    }
+    func lens(_ source: Source, _ camera: Clip, clockAtStart: Double) -> LensSpec? {
+        guard source == .osmo360 else { return nil }
+        return LensSpec(front: tracks[Slot(role: .camera(source), front: true)]?.trackID, rig: camera.rig ?? .ideal, color: camera.color,
+                        keys: session.keys(source), clockAtStart: clockAtStart)
     }
 
     let small = quality == .preview
@@ -278,17 +403,16 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
                 var heard: Source? // the sound comes from one camera only
                 for source in pilot.sources {
                     guard let view = pilot.view(source), view.enabled else { continue }
-                    var shown = 0.0, sideBySide = false
+                    var shown = 0.0, first: Clip?
                     for shot in pilot.shots.sorted(by: { $0.begin < $1.begin }) where shot.source == source {
                         guard let camera = session.clip(shot.clip) else { continue }
                         let from = epoch + a - pilot.begin(shot)
                         guard overlap(from, from + length, 0, camera.duration) > 0.05 else { continue }
                         let found = try await open(camera, small: small)
-                        let (lens, halved) = lensTrack(found, lens: view.lens)
-                        guard let lens else { continue }
-                        sideBySide = halved
                         // A trimmed camera's picture starts later or stops sooner; its sound is still used whole.
-                        shown += try put(track(.camera(source)), lens, from: from, length: length, at: cursor, limit: found.seconds - (shot.drop ?? 0), floor: shot.skip ?? 0)
+                        let laid = try lay(found, source, from: from, length: length, at: cursor, limit: found.seconds - (shot.drop ?? 0), floor: shot.skip ?? 0)
+                        if laid > 0, first == nil { first = camera }
+                        shown += laid
                         if heard == nil || heard == source {
                             // The sound is laid in only where it has not been cut out of the flight.
                             for (lo, hi) in flight.audible(from: a, to: a + length) {
@@ -296,12 +420,10 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
                             }
                         }
                     }
-                    guard shown >= min(Tune.minOverlap, length / 2) else { continue }
+                    guard let first, shown >= min(Tune.minOverlap, length / 2) else { continue }
                     insets.append(Inset(role: .camera(source), aspect: view.aspect, corner: view.corner, size: view.size))
-                    layers[.camera(source)] = LayerSpec(
-                        track: track(.camera(source)).trackID, rect: .zero, cover: true, order: 0,
-                        lens: view.lens.map { LensSpec(lens: $0, sideBySide: sideBySide, keys: session.keys(source),
-                                                       clockAtStart: epoch + a - pilot.shift - view.shift) })
+                    layers[.camera(source)] = LayerSpec(track: track(.camera(source)).trackID, rect: .zero, cover: true, order: 0,
+                                                        lens: lens(source, first, clockAtStart: epoch + a - pilot.shift - view.shift))
                 }
             }
             let (shape, placed) = arrange(session.layout, flight: clip.aspect, osd: osdInset, cameras: insets)
@@ -321,15 +443,13 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
            let shot = session.shot(at: epoch + outro.start, prefer: outro.source, need: 1, sound: true),
            let camera = session.clip(shot.clip), let view = pilot.view(shot.source) {
             let found = try await open(camera, small: small)
-            let (lens, halved) = lensTrack(found, lens: view.lens)
             for (begins, ends) in outro.pieces {
                 let from = epoch + begins - pilot.begin(shot)
                 let length = min(found.seconds, from + ends - begins) - from
-                guard let lens, length > 0.5, try put(track(.camera(shot.source)), lens, from: from, length: length, at: cursor, limit: found.seconds) > 0 else { continue }
+                guard length > 0.5, try lay(found, shot.source, from: from, length: length, at: cursor, limit: found.seconds) > 0 else { continue }
                 _ = try hear(found.audio, from: from, length: length, at: cursor, limit: found.seconds)
                 let spec = LayerSpec(track: track(.camera(shot.source)).trackID, rect: CGRect(x: 0, y: 0, width: 1, height: 1), cover: true, order: 0,
-                                     lens: view.lens.map { LensSpec(lens: $0, sideBySide: halved, keys: session.keys(shot.source),
-                                                                    clockAtStart: epoch + begins - pilot.shift - view.shift) })
+                                     lens: lens(shot.source, camera, clockAtStart: epoch + begins - pilot.shift - view.shift))
                 instructions.append(SceneInstruction(timeRange: CMTimeRange(start: cursor, duration: time(length)), layers: [spec]))
                 marks.append(Mark(flight: flight.clip, outro: true, at: cursor.seconds, start: begins, length: length))
                 cursor = cursor + time(length)
@@ -435,41 +555,23 @@ final class UncheckedBox<T>: @unchecked Sendable {
     init(_ value: T) { self.value = value }
 }
 
-// MARK: - Still pictures for the editor
+// MARK: - The Osmo 360 at one moment, for the editor
 
-/// One picture from a recording at `seconds`, no larger than `size` on its longer side. For an
-/// Osmo 360 recording `lens` picks which of its two round pictures to return.
-public func still(_ session: Session, clip: Clip, at seconds: Double, lens: Int? = nil, size: CGFloat = 640) async -> CGImage? {
-    let source = asset(session.proxyURL(clip) ?? session.url(clip))
-    guard let videos = try? await source.loadTracks(withMediaType: .video), let first = videos.first else { return nil }
-    var from: AVAsset = source
-    if let lens, videos.count > 1 {
-        // The full recording: read the lens's own track through a composition of just that track.
-        let only = AVMutableComposition()
-        guard let target = only.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-              let length = try? await source.load(.duration),
-              (try? target.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: videos[min(lens, videos.count - 1)], at: .zero)) != nil
-        else { return nil }
-        from = only
+/// Both lens pictures of an Osmo 360 recording (`url`, the full recording or its small copy) at
+/// `seconds`, decoded as the video decodes them.
+public func sphere(_ url: URL, at seconds: Double, rig: Rig, color: ColorMode?) async -> Sphere? {
+    let source = asset(url)
+    guard let videos = try? await source.loadTracks(withMediaType: .video), !videos.isEmpty,
+          let reader = try? AVAssetReader(asset: source) else { return nil }
+    let outputs = videos.prefix(2).map {
+        AVAssetReaderTrackOutput(track: $0, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange])
     }
-    let maker = AVAssetImageGenerator(asset: from)
-    maker.appliesPreferredTrackTransform = true
-    let sideBySide = lens != nil && videos.count == 1
-    maker.maximumSize = CGSize(width: sideBySide ? size * 2 : size, height: size)
-    maker.requestedTimeToleranceBefore = time(0.5)
-    maker.requestedTimeToleranceAfter = time(0.5)
-    _ = first
-    guard let image = try? await maker.image(at: time(max(0, seconds))).image else { return nil }
-    guard let lens, sideBySide else { return image }
-    let half = image.width / 2
-    return image.cropping(to: CGRect(x: lens * half, y: 0, width: half, height: image.height))
-}
-
-/// The flat picture a framing gives from one round lens picture, for showing the choice at once.
-public func flatPicture(_ lens: CGImage, framing: Framing, aspect: Double, width: CGFloat = 480) -> CGImage? {
-    let size = CGSize(width: width, height: (width / aspect).rounded())
-    let out = flatten(CIImage(cgImage: lens), origin: .zero, lens: CGFloat(lens.width), framing: framing, size: size)
-    return Compositor.context.createCGImage(out, from: CGRect(origin: .zero, size: size))
+    outputs.forEach(reader.add)
+    reader.timeRange = CMTimeRange(start: time(max(0, seconds)), duration: time(1))
+    guard reader.startReading() else { return nil }
+    let frames = outputs.compactMap { $0.copyNextSampleBuffer().flatMap(CMSampleBufferGetImageBuffer) }
+    reader.cancelReading()
+    return frames.count == outputs.count ? Sphere(frames: frames, rig: rig, color: color) : nil
 }
 
 /// A size and kind of file a finished video can be saved again as.

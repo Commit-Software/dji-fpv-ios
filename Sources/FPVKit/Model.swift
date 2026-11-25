@@ -49,6 +49,9 @@ public struct Clip: Codable, Identifiable, Hashable, Sendable {
     public var hasAudio: Bool
     /// The camera's own small copy of the recording (.LRF), if it is there: quicker to preview.
     public var proxy: String?
+    /// For an Osmo 360 recording, what it says about its colour and its lenses.
+    public var color: ColorMode?
+    public var rig: Rig?
 
     public var name: String { (rel as NSString).lastPathComponent }
     public var aspect: Double { height > 0 ? Double(width) / Double(height) : 16 / 9 }
@@ -168,12 +171,29 @@ public struct CameraView: Codable, Hashable, Sendable {
     public var corner: Corner
     public var size = 0.3
     public var enabled = true
-    /// Which of the Osmo 360's two lenses is shown; nil for an ordinary camera.
-    public var lens: Int?
     /// Seconds this camera is moved on top of the shift all cameras share.
     public var shift = 0.0
     public var aspect = 4.0 / 3.0
     public var frames: [KeyFrame] = []
+}
+
+extension CameraView {
+    private enum Keys: String, CodingKey { case corner, size, enabled, lens, shift, aspect, frames }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        corner = try c.decode(Corner.self, forKey: .corner)
+        size = try c.decodeIfPresent(Double.self, forKey: .size) ?? 0.3
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        shift = try c.decodeIfPresent(Double.self, forKey: .shift) ?? 0
+        aspect = try c.decodeIfPresent(Double.self, forKey: .aspect) ?? 4.0 / 3.0
+        frames = try c.decodeIfPresent([KeyFrame].self, forKey: .frames) ?? []
+        // Saved when the Osmo 360 showed one lens at a time and looked from it. The back lens (0) looks
+        // the other way from the front one, which is where the body's framing now starts.
+        if try c.decodeIfPresent(Int.self, forKey: .lens) == 0 {
+            frames = frames.map { var f = $0; f.yaw = wrapped(f.yaw + 180); return f }
+        }
+    }
 }
 
 public struct Pilot: Codable, Hashable, Sendable {

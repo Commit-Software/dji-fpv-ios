@@ -24,20 +24,40 @@ final class Thumbs: ObservableObject {
     private var job: Task<Void, Never>?
     private var makers: [String: AVAssetImageGenerator] = [:]
 
+    /// The Osmo 360's framing the pictures of each of its recordings were made with.
+    private var framed: [String: [KeyFrame]] = [:]
+
     func load(_ session: Session, wanted: [Want]) {
         if images.count > 600 { images = [:] }
         job?.cancel()
+        // An Osmo 360 picture shows the view chosen for it, so a new view makes it again.
+        let frames = session.pilot?.view(.osmo360)?.frames ?? []
+        for id in Set(wanted.map(\.clip)) where session.clip(id)?.kind == .osmo360 && framed[id] != frames {
+            framed[id] = frames
+            images = images.filter { !$0.key.hasPrefix(id + "|") }
+        }
         let missing = wanted.filter { images[$0.key] == nil }
         guard !missing.isEmpty else { return }
         job = Task {
             for item in missing {
                 if Task.isCancelled { return }
-                guard let maker = maker(session, item.clip),
-                      let made = try? await maker.image(at: CMTime(seconds: item.clock, preferredTimescale: 600)) else { continue }
+                guard let made = await picture(session, item) else { continue }
                 if Task.isCancelled { return }
-                images[item.key] = made.image
+                images[item.key] = made
             }
         }
+    }
+
+    private func picture(_ session: Session, _ item: Want) async -> CGImage? {
+        guard let clip = session.clip(item.clip) else { return nil }
+        if clip.kind == .osmo360 {
+            let look = session.framing(.osmo360, clip: clip.id, at: item.clock)
+            let aspect = session.shape(of: .osmo360) ?? session.pilot?.view(.osmo360)?.aspect ?? 4 / 3
+            return await sphere(session.proxyURL(clip) ?? session.url(clip), at: item.clock, rig: clip.rig ?? .ideal, color: clip.color)?
+                .picture(.flat(look), width: 240, aspect: aspect)
+        }
+        guard let maker = maker(session, item.clip) else { return nil }
+        return try? await maker.image(at: CMTime(seconds: item.clock, preferredTimescale: 600)).image
     }
 
     private func maker(_ session: Session, _ id: String) -> AVAssetImageGenerator? {

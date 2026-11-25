@@ -132,25 +132,28 @@ struct FlightRow: View {
     }
 }
 
-/// Choose what the Osmo 360's picture shows. Each lens records a round picture of half the room;
-/// the user draws a box on it and sees the flat picture that box gives. A box can be set for the
-/// whole video, or at several moments as key frames that the view moves between.
+/// Choose what the Osmo 360's picture shows. Its two lenses together see everything around it, shown
+/// here unrolled into one panorama; the user puts a box on it and sees the flat picture that box
+/// gives. A box can be set for the whole video, or at several moments as key frames that the view
+/// moves between.
 struct FramingView: View {
     @ObservedObject var model: EditorModel
     let source: Source
     @Environment(\.dismiss) private var dismiss
     @State private var shotClip = ""
     @State private var time = 0.0
-    @State private var lens: CGImage?
+    @State private var moment: Sphere?
+    @State private var panorama: CGImage?
     @State private var draft: CGRect?
-    @State private var from: CGPoint?
+    /// Where a drag started, and the box it is moving when it started inside one.
+    @State private var grab: (from: CGPoint, box: CGRect?)?
 
     private var session: Session { model.session }
     private var shots: [Shot] { session.pilot?.shots.filter { $0.source == source } ?? [] }
     private var clip: Clip? { session.clip(shotClip) ?? shots.first.flatMap { session.clip($0.clip) } }
 
     var body: some View {
-        if let view = session.pilot?.view(source), let lensIndex = view.lens, let clip {
+        if let view = session.pilot?.view(source), let clip {
             let shape = session.shape(of: source)
             let settled = shape != nil || !view.frames.isEmpty
             let fixed = shape ?? view.aspect
@@ -161,15 +164,18 @@ struct FramingView: View {
             let aspect = drawn?.1 ?? fixed
             Form {
                 Section {
-                    lensPicture(box: box)
-                    if let lens, let flat = flatPicture(lens, framing: look, aspect: aspect) {
+                    panoramaPicture(box: box)
+                    if let flat = moment?.picture(.flat(look), width: 480, aspect: aspect) {
                         Image(decorative: flat, scale: 1).resizable().aspectRatio(aspect, contentMode: .fit)
                             .frame(maxHeight: 200).frame(maxWidth: .infinity)
                     }
+                    LabeledSlider(name: "Width", value: Binding(get: { look.fov }, set: { fov in
+                        draft = framingToBox(Framing(yaw: look.yaw, pitch: look.pitch, fov: fov), aspect: aspect)
+                    }), range: fovRange, step: 1) { "\(Int($0))°" }
                 } header: {
-                    Text("Draw a box around what to show")
+                    Text("Put the box around what to show")
                 } footer: {
-                    Text("The round picture is everything one lens sees. Drag to draw a box, or tap to move it. The picture below it is what goes in the video.")
+                    Text("This is everything around the camera, from both lenses. Drag the box to move it, drag anywhere else to draw a new one, or tap to put it there. The picture below it is what goes in the video.")
                 }
                 Section {
                     if shots.count > 1 {
@@ -190,8 +196,8 @@ struct FramingView: View {
                         Button("Cancel", role: .cancel) { draft = nil }
                     }
                 } footer: {
-                    Text(view.frames.isEmpty ? "Nothing chosen yet, so it looks straight out of the lens."
-                        : view.frames.count == 1 ? "One framing, used for the whole video. If you move during the session, go to that moment and draw the box again to add a key frame; the view then moves smoothly from one to the next."
+                    Text(view.frames.isEmpty ? "Nothing chosen yet, so it looks straight out of the front lens."
+                        : view.frames.count == 1 ? "One framing, used for the whole video. If you move during the session, go to that moment and move the box again to add a key frame; the view then moves smoothly from one to the next."
                         : "The view moves smoothly from each key frame to the next, and holds before the first and after the last.")
                 }
                 if !view.frames.isEmpty {
@@ -209,20 +215,19 @@ struct FramingView: View {
                         Button("Start again", role: .destructive) { draft = nil; model.session.pilot?.views[source.rawValue]?.frames = [] }
                     }
                 }
-                Section {
-                    Button("Use the other lens\(view.frames.isEmpty ? "" : " (starts the framing again)")") {
-                        draft = nil
-                        model.session.pilot?.views[source.rawValue]?.lens = lensIndex == 0 ? 1 : 0
-                        model.session.pilot?.views[source.rawValue]?.frames = []
-                    }
-                }
             }
             .navigationTitle(source.name)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task(id: "\(clip.id)|\(Int(time))|\(lensIndex)") {
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") {
+                // A box moved but not yet used is what the user means to keep.
+                if let drawn { apply(drawn, clip: clip, whole: view.frames.count < 2, settled: settled) }
+                dismiss()
+            } } }
+            .task(id: "\(clip.id)|\(Int(time))") {
                 try? await Task.sleep(nanoseconds: 200_000_000) // let the slider come to rest
                 if Task.isCancelled { return }
-                if let picture = await still(session, clip: clip, at: time, lens: lensIndex) { lens = picture }
+                if let found = await sphere(session.proxyURL(clip) ?? session.url(clip), at: time, rig: clip.rig ?? .ideal, color: clip.color) {
+                    (moment, panorama) = (found, found.picture(.panorama, width: 1024, aspect: 2))
+                }
             }
         } else {
             Text("This camera has nothing to frame.").padding()
@@ -235,36 +240,52 @@ struct FramingView: View {
         draft = nil
     }
 
-    private func lensPicture(box: CGRect) -> some View {
+    private func panoramaPicture(box: CGRect) -> some View {
         GeometryReader { area in
-            let side = area.size.width
+            let (wide, tall) = (area.size.width, area.size.width / 2)
             ZStack(alignment: .topLeading) {
                 Color.black
-                if let lens { Image(decorative: lens, scale: 1).resizable() } else { ProgressView().frame(width: side, height: side) }
-                Rectangle().stroke(draft == nil ? Color.cyan : .yellow, lineWidth: 2)
-                    .frame(width: box.width * side, height: box.height * side)
-                    .offset(x: box.minX * side, y: box.minY * side)
+                if let panorama { Image(decorative: panorama, scale: 1).resizable() } else { ProgressView().frame(width: wide, height: tall) }
+                // The panorama goes on round from one side to the other, and so does the box.
+                ForEach([-1.0, 0, 1], id: \.self) { turn in
+                    Rectangle().stroke(draft == nil ? Color.cyan : .yellow, lineWidth: 2)
+                        .frame(width: box.width * wide, height: box.height * tall)
+                        .offset(x: (box.minX + turn) * wide, y: box.minY * tall)
+                }
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                let start = from ?? drag.startLocation
-                from = start
-                let rect = CGRect(x: min(start.x, drag.location.x) / side, y: min(start.y, drag.location.y) / side,
-                                  width: abs(drag.location.x - start.x) / side, height: abs(drag.location.y - start.y) / side)
-                if rect.width > 0.03 || rect.height > 0.03 { draft = rect }
+                let at = CGPoint(x: drag.location.x / wide, y: drag.location.y / tall)
+                if grab == nil {
+                    let from = CGPoint(x: drag.startLocation.x / wide, y: drag.startLocation.y / tall)
+                    let held = [-1.0, 0, 1].contains { box.offsetBy(dx: $0, dy: 0).contains(from) }
+                    grab = (from, held ? box : nil)
+                }
+                guard let grab else { return }
+                if let held = grab.box {
+                    draft = settle(held.offsetBy(dx: at.x - grab.from.x, dy: at.y - grab.from.y))
+                } else {
+                    let rect = CGRect(x: min(grab.from.x, at.x), y: min(grab.from.y, at.y), width: abs(at.x - grab.from.x), height: abs(at.y - grab.from.y))
+                    if rect.width > 0.015 || rect.height > 0.03 { draft = rect }
+                }
             }.onEnded { drag in
-                from = nil
-                let moved = hypot(drag.translation.width, drag.translation.height) / side
-                if moved <= 0.03 { // a tap: the same box, centred there
-                    draft = CGRect(x: drag.location.x / side - box.width / 2, y: drag.location.y / side - box.height / 2, width: box.width, height: box.height)
-                } else if let rect = draft { // keep the box within what the lens can be flattened to, and from being a sliver
-                    let w = max(fovRange.lowerBound / fisheyeFOV, min(fovRange.upperBound / fisheyeFOV, rect.width))
-                    let h = max(w / 2, min(w * 2, rect.height))
-                    draft = CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
+                defer { grab = nil }
+                let at = CGPoint(x: drag.location.x / wide, y: drag.location.y / tall)
+                if hypot(drag.translation.width, drag.translation.height) / wide <= 0.015 { // a tap: the same box, centred there
+                    draft = settle(CGRect(x: at.x - box.width / 2, y: at.y - box.height / 2, width: box.width, height: box.height))
+                } else if grab?.box == nil, let rect = draft { // keep a drawn box within what can be shown, and from being a sliver
+                    let w = max(fovRange.lowerBound / 360, min(fovRange.upperBound / 360, rect.width))
+                    let h = max(w, min(4 * w, rect.height, 1))
+                    draft = settle(CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
                 }
             })
         }
-        .aspectRatio(1, contentMode: .fit)
+        .aspectRatio(2, contentMode: .fit)
         .clipped()
+    }
+
+    /// A box with its middle on the panorama: brought round from the far side, and no higher or lower than straight up or down.
+    private func settle(_ box: CGRect) -> CGRect {
+        box.offsetBy(dx: -floor(box.midX), dy: min(max(box.midY, 0), 1) - box.midY)
     }
 }

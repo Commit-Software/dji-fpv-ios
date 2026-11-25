@@ -48,6 +48,7 @@ struct EditorView: View {
         #if DEBUG
         // For looking at one tool in the simulator, where nothing can tap.
         if let wanted = ProcessInfo.processInfo.environment["FPV_TAB"].flatMap(Tool.init(rawValue:)) { _tool = State(initialValue: wanted) }
+        _framing = State(initialValue: ProcessInfo.processInfo.environment["FPV_FRAMING"].flatMap(Source.init(rawValue:)))
         #endif
     }
 
@@ -284,7 +285,7 @@ struct EditorView: View {
                                     .pickerStyle(.segmented)
                                 LabeledSlider(name: "Size", value: shown.size, range: 0.15...0.5, step: 0.05) { "\(Int($0 * 100))%" }
                             }
-                            if shown.wrappedValue.lens != nil {
+                            if source == .osmo360 {
                                 Button { model.player.pause(); framing = source } label: {
                                     Label("Choose what it shows", systemImage: "viewfinder")
                                 }

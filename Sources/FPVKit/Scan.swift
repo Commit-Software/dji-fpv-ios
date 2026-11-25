@@ -33,9 +33,11 @@ func probe(_ url: URL, root: Int, rel: String, proxy: String?) async -> Clip? {
     }
     let created = try? await source.load(.creationDate)?.load(.dateValue)
     let hasAudio = tracks.contains { $0.mediaType == .audio }
-    return Clip(root: root, rel: rel, kind: classify(name: url.lastPathComponent, encoder: encoder, hasVideo: video != nil, hasAudio: hasAudio),
-                duration: duration, width: Int(size.width), height: Int(size.height), fps: fps, created: created,
-                hasAudio: hasAudio, proxy: proxy)
+    var clip = Clip(root: root, rel: rel, kind: classify(name: url.lastPathComponent, encoder: encoder, hasVideo: video != nil, hasAudio: hasAudio),
+                    duration: duration, width: Int(size.width), height: Int(size.height), fps: fps, created: created,
+                    hasAudio: hasAudio, proxy: proxy)
+    if clip.kind == .osmo360, let meta = readOsmo(url) { (clip.color, clip.rig) = (meta.color, meta.rig) }
+    return clip
 }
 
 /// The local day a recording was made, as YYYY-MM-DD.
@@ -250,7 +252,7 @@ func addPilot(_ session: inout Session, quick: Bool = false, log: @escaping @Sen
     let free = [Corner.bl, .br, .tl, .tr].filter { !taken.contains($0) }
     var views: [String: CameraView] = [:]
     for (i, source) in Source.allCases.filter({ s in shots.contains { $0.source == s } }).enumerated() {
-        views[source.rawValue] = CameraView(corner: free[i % free.count], lens: source == .osmo360 ? 0 : nil)
+        views[source.rawValue] = CameraView(corner: free[i % free.count])
     }
     session.pilot = Pilot(shift: shift, autoShift: shift, slack: slack, placed: placed, shots: shots, views: views)
 }

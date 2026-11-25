@@ -15,7 +15,9 @@ decisions. It uses AVFoundation and Core Image only; there is no ffmpeg and noth
   against the quad by the sound of the motors starting at take-off.
 - Three layouts: corners, side column, you in front.
 - Line-up buttons for each picture, a framing tool with key frames for the Osmo 360, trims, and
-  a talking outro after a flight.
+  a talking outro after a flight. The Osmo 360's two lenses are joined into the whole sphere around
+  it, using the lens measurements the camera writes into each recording, and the view can look
+  anywhere on it. D-Log M recordings are colour corrected with DJI's look.
 - The picture in the editor is drawn live from the edit, so changes show at once. Nothing is
   rendered until you press Make the video.
 
@@ -32,7 +34,8 @@ Plug the quad, the goggles or a camera into the phone and add it once with "Add 
 
 - `Sources/FPVKit`: the engine. `Logic.swift` holds the decisions as plain functions,
   `Signals.swift` reads motion and loudness out of recordings, `Scan.swift` makes the automatic
-  edit, `Layout.swift` places the pictures, `Compose.swift` draws and exports.
+  edit, `Layout.swift` places the pictures, `Compose.swift` draws and exports, and `Osmo.swift` reads
+  what the Osmo 360 writes about its colour and its lenses.
 - `Sources/FPVUI`: the screens.
 - `App`: the iOS app, a few lines around `FPVUI`.
 - `Sources/fpvcli`: runs the engine on the Mac against real footage.
@@ -55,3 +58,16 @@ To try the engine on the Mac:
     swift build --scratch-path /Volumes/FPVBuild/spm --product fpvcli
     /Volumes/FPVBuild/spm/debug/fpvcli plan /tmp/s.json <folder>...
     /Volumes/FPVBuild/spm/debug/fpvcli export /tmp/s.json /tmp/out.mp4 column 120 130
+    /Volumes/FPVBuild/spm/debug/fpvcli probe CAM_..._D.OSV          # its colour and lens measurements
+    /Volumes/FPVBuild/spm/debug/fpvcli still CAM_..._D.OSV 20 /tmp/p.png [yaw pitch fov]
+
+Some checks need real Osmo 360 recordings and are skipped without them; `Tests/FPVKitTests/FootageTests.swift`
+says what to set (`FPV_OSMO`, `FPV_OSMO_LOOK`) and how to make the picture they compare against.
+
+## Credits
+
+The Osmo 360 work follows [OpenOSV](https://github.com/Kemerd/OpenOSV) (Apache-2.0): the layout of the camera's
+metadata, its lens model and how a recording's picture sits in the lens measurements, and the D-Log M
+to Rec.709 look, which is OpenOSV's own generated table
+(`Sources/FPVKit/OpenOSV/DJI_Osmo_DLogM_to_Rec709_DJI_Look.cube`, with its LICENSE and NOTICE beside
+it). None of OpenOSV's code is used, and no DJI file is included.

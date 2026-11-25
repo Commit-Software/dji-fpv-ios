@@ -230,9 +230,10 @@ extension Session {
 
 // MARK: - Osmo 360 framing
 
-public let fisheyeFOV = 190.0
 public let fovRange = 30.0...120.0
 
+/// Where the Osmo 360's picture looks, on the camera's body: yaw 0 is where the front lens looks and
+/// grows to the right, pitch grows upwards, and `fov` is how wide the flat picture is, in degrees.
 public struct Framing: Hashable, Sendable {
     public var yaw: Double, pitch: Double, fov: Double
     public init(yaw: Double = 0, pitch: Double = 0, fov: Double = 100) { (self.yaw, self.pitch, self.fov) = (yaw, pitch, fov) }
@@ -241,27 +242,34 @@ public struct Framing: Hashable, Sendable {
 func deg(_ r: Double) -> Double { r * 180 / .pi }
 func rad(_ d: Double) -> Double { d * .pi / 180 }
 
+/// An angle brought within -180 to 180 degrees.
+public func wrapped(_ degrees: Double) -> Double {
+    let d = (degrees + 180).truncatingRemainder(dividingBy: 360)
+    return (d < 0 ? d + 360 : d) - 180
+}
+
 /// The vertical angle of a flat picture `fov` degrees wide with the shape `aspect`.
 public func verticalFOV(_ fov: Double, aspect: Double) -> Double { deg(2 * atan(tan(rad(fov) / 2) / aspect)) }
 
-/// Turn a box drawn on the round lens picture (fractions of it, from the top left) into where
-/// to look and how wide. With `shape` given the picture keeps that shape and is widened until
-/// it holds the whole box; otherwise it takes the shape of the box.
+/// Turn a box drawn on the panorama (fractions of it, from the top left; it is twice as wide as it is
+/// tall and spans 360 by 180 degrees) into where to look and how wide. With `shape` given the picture
+/// keeps that shape and is widened until it holds the whole box; otherwise it takes the shape of the box.
 public func boxToFraming(_ box: CGRect, shape: Double? = nil) -> (Framing, Double) {
-    let aspect = shape ?? max(0.5, min(2, Double(box.width / max(box.height, 0.01))))
-    let yaw = (Double(box.midX) - 0.5) * fisheyeFOV
-    let pitch = (0.5 - Double(box.midY)) * fisheyeFOV
-    let wide = Double(box.width) * fisheyeFOV
-    let tall = deg(2 * atan(aspect * tan(rad(min(Double(box.height) * fisheyeFOV, 150)) / 2)))
+    let wide = Double(box.width) * 360
+    let aspect = shape ?? max(0.5, min(2, tan(rad(min(wide, 170)) / 2) / tan(rad(min(max(Double(box.height) * 180, 1), 170)) / 2)))
+    let yaw = wrapped((Double(box.midX) - 0.5) * 360)
+    let pitch = max(-90, min(90, (0.5 - Double(box.midY)) * 180))
+    let tall = deg(2 * atan(aspect * tan(rad(min(Double(box.height) * 180, 150)) / 2)))
     let fov = min(fovRange.upperBound, max(fovRange.lowerBound, shape == nil ? wide : max(wide, tall)))
     func tenth(_ v: Double) -> Double { (v * 10).rounded() / 10 + 0 }
     return (Framing(yaw: tenth(yaw), pitch: tenth(pitch), fov: tenth(fov)), aspect)
 }
 
-/// The box on the lens picture that a framing takes in, for drawing it back.
+/// The box on the panorama that a framing takes in, for drawing it back. It may run off either side,
+/// where the panorama goes on round from the other.
 public func framingToBox(_ f: Framing, aspect: Double) -> CGRect {
-    let w = f.fov / fisheyeFOV, h = verticalFOV(f.fov, aspect: aspect) / fisheyeFOV
-    return CGRect(x: 0.5 + f.yaw / fisheyeFOV - w / 2, y: 0.5 - f.pitch / fisheyeFOV - h / 2, width: w, height: h)
+    let w = f.fov / 360, h = verticalFOV(f.fov, aspect: aspect) / 180
+    return CGRect(x: 0.5 + f.yaw / 360 - w / 2, y: 0.5 - f.pitch / 180 - h / 2, width: w, height: h)
 }
 
 /// Where the view looks at `time`, given key frames as (time, framing) in time order: it moves
@@ -272,7 +280,8 @@ public func framing(at time: Double, in keys: [(Double, Framing)]) -> Framing {
     if time >= last.0 { return last.1 }
     for (a, b) in zip(keys, keys.dropFirst()) where time <= b.0 {
         let k = b.0 > a.0 ? (time - a.0) / (b.0 - a.0) : 0
-        return Framing(yaw: a.1.yaw + (b.1.yaw - a.1.yaw) * k, pitch: a.1.pitch + (b.1.pitch - a.1.pitch) * k,
+        // The view turns the short way round.
+        return Framing(yaw: wrapped(a.1.yaw + wrapped(b.1.yaw - a.1.yaw) * k), pitch: a.1.pitch + (b.1.pitch - a.1.pitch) * k,
                        fov: a.1.fov + (b.1.fov - a.1.fov) * k)
     }
     return last.1

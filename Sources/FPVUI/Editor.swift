@@ -67,6 +67,25 @@ final class EditorModel: ObservableObject {
             }
         }
         rebuild(after: 0)
+        readOsmoMeta()
+    }
+
+    /// An edit saved before the Osmo 360's own colour and lens measurements were read gets them now.
+    private func readOsmoMeta() {
+        let missing = session.clips.filter { $0.kind == .osmo360 && $0.color == nil && $0.rig == nil }.map { ($0.id, session.url($0)) }
+        guard !missing.isEmpty else { return }
+        Task {
+            let found = await Task.detached { missing.compactMap { id, url in readOsmo(url).map { (id, $0) } } }.value
+            var next = session
+            for (id, meta) in found {
+                guard let i = next.clips.firstIndex(where: { $0.id == id }) else { continue }
+                (next.clips[i].color, next.clips[i].rig) = (meta.color, meta.rig)
+            }
+            guard next.changed(from: session) else { return }
+            restoring = true // not a change of the user's to undo
+            session = next
+            restoring = false
+        }
     }
 
     private func changed() {

@@ -52,12 +52,15 @@ import Testing
 }
 
 @Test func boxAndFramingAgree() {
-    let (look, aspect) = boxToFraming(CGRect(x: 0.4, y: 0.3, width: 0.4, height: 0.3))
-    #expect(look.yaw == 19 && look.pitch == 9.5 && look.fov == 76)
+    // A quarter of the way round, to the right of straight ahead and a little up.
+    let (look, aspect) = boxToFraming(CGRect(x: 0.55, y: 0.3, width: 0.25, height: 0.3))
+    #expect(look.yaw == 63 && look.pitch == 9 && look.fov == 90)
     let back = framingToBox(look, aspect: aspect)
-    #expect(abs(back.midX - 0.6) < 0.001 && abs(back.width - 0.4) < 0.001)
+    #expect(abs(back.midX - 0.675) < 0.001 && abs(back.width - 0.25) < 0.001 && abs(back.height - 0.3) < 0.002)
+    // Behind the camera, where the panorama goes round.
+    #expect(boxToFraming(CGRect(x: 0.9, y: 0.4, width: 0.2, height: 0.2)).0.yaw == -180)
     // With the shape fixed, the picture is widened until the whole box is in it.
-    #expect(boxToFraming(CGRect(x: 0.4, y: 0.2, width: 0.2, height: 0.5), shape: 4.0 / 3).0.fov > 38)
+    #expect(boxToFraming(CGRect(x: 0.4, y: 0.2, width: 0.1, height: 0.5), shape: 4.0 / 3).0.fov > 100)
 }
 
 @Test func viewMovesBetweenKeyFrames() {
@@ -66,6 +69,25 @@ import Testing
     #expect(framing(at: 15, in: keys) == Framing(yaw: 20, pitch: -5, fov: 80))
     #expect(framing(at: 99, in: keys).fov == 100)
     #expect(framing(at: 5, in: []) == Framing())
+    // From just left of straight behind to just right of it, the view turns the short way.
+    let round = [(10.0, Framing(yaw: 170, pitch: 0, fov: 60)), (20.0, Framing(yaw: -170, pitch: 0, fov: 60))]
+    #expect(abs(abs(framing(at: 15, in: round).yaw) - 180) < 1e-9)
+}
+
+@Test func oldOsmoFramingsLookFromTheFrontLens() throws {
+    func view(_ lens: String) throws -> CameraView {
+        try JSONDecoder().decode(CameraView.self, from: Data(#"{"corner":"br","size":0.3,"enabled":true,\#(lens)"shift":0,"aspect":1.5,"frames":[{"clip":"a","t":1,"yaw":30,"pitch":-10,"fov":80}]}"#.utf8))
+    }
+    // Saved looking out of the back lens: the same direction is now turned half way round.
+    let back = try view(#""lens":0,"#)
+    #expect(back.frames[0].yaw == -150 && back.frames[0].pitch == -10)
+    #expect(try view(#""lens":1,"#).frames[0].yaw == 30)
+    #expect(try view("").frames[0].yaw == 30)
+    // Once saved again it is not turned a second time.
+    #expect(try JSONDecoder().decode(CameraView.self, from: JSONEncoder().encode(back)) == back)
+    // Recordings scanned before the camera's own colour and lenses were read have neither.
+    let clip = try JSONDecoder().decode(Clip.self, from: Data(#"{"root":0,"rel":"a.OSV","kind":"osmo360","duration":10,"width":3840,"height":3840,"fps":30,"hasAudio":true}"#.utf8))
+    #expect(clip.color == nil && clip.rig == nil)
 }
 
 @Test func layoutsFillTheFrameAsDrawn() {
