@@ -1,0 +1,57 @@
+# FPV Studio for iPhone
+
+Makes a day's FPV video on the phone, with no Mac: it reads the recordings where they are (a
+card or drive plugged into the phone, or a folder in Files), makes the automatic edit, lets you
+change it, and writes the finished video on the phone.
+
+It is the on-device counterpart of `dji-fpv-pipeline` and `dji-video-studio`, and makes the same
+decisions. It uses AVFoundation and Core Image only; there is no ffmpeg and nothing to install.
+
+## What it does
+
+- Finds each flight and trims the dead time at its ends; drops clips with no flying.
+- Pairs each flight with its goggle recording and lines the two up by their motion.
+- Places the cameras on you (Action 4, Osmo 360) on the flights: the two cameras by sound, then
+  against the quad by the sound of the motors starting at take-off.
+- Three layouts: corners, side column, you in front.
+- Line-up buttons for each picture, a framing tool with key frames for the Osmo 360, trims, and
+  a talking outro after a flight.
+- The picture in the editor is drawn live from the edit, so changes show at once. Nothing is
+  rendered until you press Make the video.
+
+Not in it yet: vlogs, Shorts, music, blurring people, cuts inside a flight (the engine handles
+cuts; there is no control for them).
+
+## Copying recordings to the phone
+
+Plug the quad, the goggles or a camera into the phone and add it once with "Add a card or device" (pick its folder in Files and name it). The app lists the days on it and copies the ones you tick into `Recordings/<day>/<device>/` in the app's folder, which shows in Files. After that, with the first screen open, plugging the same device in copies anything from the last copied day onward without asking. Files already on the phone are skipped, a file only gets its real name once it is copied whole, and nothing on the card is ever changed or removed. "On this phone" lists the copied days; tap one to make its video.
+
+`fpvcli copy <card folder> <library folder> [day]` runs the same copying on the Mac.
+
+## Layout
+
+- `Sources/FPVKit`: the engine. `Logic.swift` holds the decisions as plain functions,
+  `Signals.swift` reads motion and loudness out of recordings, `Scan.swift` makes the automatic
+  edit, `Layout.swift` places the pictures, `Compose.swift` draws and exports.
+- `Sources/FPVUI`: the screens.
+- `App`: the iOS app, a few lines around `FPVUI`.
+- `Sources/fpvcli`: runs the engine on the Mac against real footage.
+
+## Building
+
+Xcode and all build files are on the external drive. Xcode cannot keep build files on the drive
+itself, since it is ExFAT, so they are in a disk image on it
+(`/Volumes/ExternalSSD/xcode-work/FPVBuild.sparseimage`, mounted as `/Volumes/FPVBuild`).
+
+    ./build.sh test     # engine tests, on the Mac
+    ./build.sh sim      # the app, for the simulator
+    ./build.sh phone    # the app, for a connected iPhone
+    ./build.sh open     # open in Xcode
+
+Once, before the first build: `sudo DEVELOPER_DIR=/Volumes/ExternalSSD/Applications/Xcode.app/Contents/Developer xcodebuild -license`.
+
+To try the engine on the Mac:
+
+    swift build --scratch-path /Volumes/FPVBuild/spm --product fpvcli
+    /Volumes/FPVBuild/spm/debug/fpvcli plan /tmp/s.json <folder>...
+    /Volumes/FPVBuild/spm/debug/fpvcli export /tmp/s.json /tmp/out.mp4 column 120 130
