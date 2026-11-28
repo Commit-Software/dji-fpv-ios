@@ -7,6 +7,12 @@ change it, and writes the finished video on the phone.
 It is the on-device counterpart of `dji-fpv-pipeline` and `dji-video-studio`, and makes the same
 decisions. It uses AVFoundation and Core Image only; there is no ffmpeg and nothing to install.
 
+<p align="center">
+  <img src="docs/screenshots/days.jpg" width="250" alt="Flying days and devices, copying from an Osmo 360">
+  <img src="docs/screenshots/editor.jpg" width="250" alt="The editor: a flight with the goggles and Osmo 360 pictures, and the timeline">
+  <img src="docs/screenshots/live.jpg" width="250" alt="Live: the goggle feed, watched in a browser, VLC or on a Chromecast">
+</p>
+
 ## What it does
 
 - Finds each flight and trims the dead time at its ends; drops clips with no flying.
