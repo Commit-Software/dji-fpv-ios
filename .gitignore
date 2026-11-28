@@ -6,3 +6,5 @@ DerivedData/
 dist/
 App/Info.plist
 captures/
+.swiftpm/xcode/xcuserdata/
+xcuserdata/
