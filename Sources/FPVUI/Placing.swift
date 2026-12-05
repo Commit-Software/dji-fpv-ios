@@ -12,6 +12,9 @@ struct Placing: View {
     @State private var grip: Grip?
     /// The picture being moved or sized, where the finger has it now.
     @State private var held: Placed?
+    /// True while a finger is on the video. It goes back to false however the drag ends, also when it is called off
+    /// and `onEnded` never comes.
+    @GestureState private var touching = false
     @State private var drawn = Date.distantPast
 
     private enum Grip { case nothing, move(Placed), corner(Corner, Placed) }
@@ -47,6 +50,9 @@ struct Placing: View {
                 }
             }
         }
+        // The video may already be drawn with the picture where the finger left it, so that is where it stays.
+        .onChange(of: touching) { _, now in if !now { finish() } }
+        .onDisappear { finish() }
         #if DEBUG
         // For looking at a picture being moved in the simulator, where nothing can drag: FPV_PLACEVIEW=1 holds the
         // goggle display near the middle of the frame, where it settles on the middle line.
@@ -100,8 +106,15 @@ struct Placing: View {
         context.draw(name, at: CGPoint(x: tag.midX, y: tag.midY))
     }
 
+    /// Keep the picture being moved where the finger left it, and let go of it.
+    private func finish() {
+        if let held { model.edit { $0.place(held) } }
+        (grip, held) = (nil, nil)
+    }
+
     private func drag(_ shown: [Placed], _ size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($touching) { _, state, _ in state = true }
             .onChanged { value in
                 if grip == nil {
                     // A dot of the chosen picture sizes it; anywhere else takes the picture on top there.
@@ -135,9 +148,6 @@ struct Placing: View {
                     model.dragging(next)
                 }
             }
-            .onEnded { _ in
-                if let held { model.edit { $0.place(held) } }
-                (grip, held) = (nil, nil)
-            }
+            .onEnded { _ in finish() }
     }
 }
