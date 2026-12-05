@@ -315,20 +315,35 @@ extension Session {
         }
     }
 
-    /// Every picture the video can show, as the layouts take them: the shape of the first flight used, the
-    /// goggle display and each camera that is switched on.
+    /// Whether a picture is shown somewhere in a flight: it is switched on, has footage in one of the flight's pieces,
+    /// and is not hidden for all of it there.
+    func shows(_ picture: Overlay, in flight: Flight) -> Bool {
+        let hidden = (flight.hidden ?? []).filter { $0.picture == picture }.map { Cut(start: $0.start, end: $0.end) }
+        return flight.pieces.contains { a, b in
+            overlays(flight, from: a, to: b).contains { bar in
+                guard bar.kind == picture, let shown = bar.shown else { return false }
+                return stretches(from: shown.0, to: shown.1, without: hidden).contains { $0.1 - $0.0 > 0.05 }
+            }
+        }
+    }
+
+    /// Every picture the video shows somewhere, as the layouts take them: the shape of the first flight used, the
+    /// goggle display and each camera.
     var pictures: (flight: Double, osd: Inset?, cameras: [Inset]) {
         let used = flights.filter(\.keep)
         let osd = used.lazy.compactMap { f in
-            f.osd.flatMap { o in o.enabled ? self.clip(o.clip).map { Inset(role: .osd, aspect: $0.aspect, corner: o.corner, size: o.size) } : nil }
+            f.osd.flatMap { o in self.shows(.osd, in: f) ? self.clip(o.clip).map { Inset(role: .osd, aspect: $0.aspect, corner: o.corner, size: o.size) } : nil }
         }.first
         let cameras = pilot.map { p in
-            p.sources.compactMap { s in p.view(s).flatMap { $0.enabled ? Inset(role: .camera(s), aspect: $0.aspect, corner: $0.corner, size: $0.size) : nil } }
+            p.sources.compactMap { s in
+                p.view(s).flatMap { v in used.contains { self.shows(.camera(s), in: $0) } ? Inset(role: .camera(s), aspect: v.aspect, corner: v.corner, size: v.size) : nil }
+            }
         } ?? []
         return (used.first.flatMap { clip($0.clip)?.aspect } ?? 4.0 / 3, osd, cameras)
     }
 
-    /// Switch to the custom layout, starting from `preset`: each picture goes where that preset puts it.
+    /// Switch to the custom layout, starting from `preset`: each picture the video shows goes where that preset puts
+    /// it when every picture is there, wherever the line is.
     public mutating func customise(from preset: Layout) {
         let (flight, osd, cameras) = pictures
         custom = onWide(preset, flight: flight, osd: osd, cameras: cameras, custom: custom ?? [])

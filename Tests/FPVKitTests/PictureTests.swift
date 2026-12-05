@@ -176,12 +176,13 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
 }
 
 @Test func theCustomLayoutStartsAsThePresetThatWasShowing() {
-    let quad = Clip(root: 0, rel: "Q/F.MP4", kind: .flight, duration: 100, width: 4, height: 3, fps: 30, created: nil, hasAudio: false, proxy: nil)
+    let quad = Clip(root: 0, rel: "Q/F.MP4", kind: .flight, duration: 100, width: 4, height: 3, fps: 30, created: Date(timeIntervalSince1970: 1000), hasAudio: false, proxy: nil)
     let goggles = Clip(root: 0, rel: "G/G.MOV", kind: .goggles, duration: 100, width: 16, height: 9, fps: 30, created: nil, hasAudio: false, proxy: nil)
+    let camera = Clip(root: 0, rel: "A/A.MP4", kind: .action4, duration: 100, width: 4, height: 3, fps: 30, created: nil, hasAudio: false, proxy: nil)
     var flight = Flight(clip: quad.id, start: 0, end: 100, keep: true)
     flight.osd = Osd(clip: goggles.id, offset: 0, autoOffset: 0, score: 1)
-    var s = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad, goggles], flights: [flight],
-                    pilot: Pilot(shift: 0, autoShift: 0, slack: 0, placed: "clock", shots: [Shot(clip: "A", source: .action4, begin: 0)],
+    var s = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad, goggles, camera], flights: [flight],
+                    pilot: Pilot(shift: 0, autoShift: 0, slack: 0, placed: "clock", shots: [Shot(clip: camera.id, source: .action4, begin: 1000)],
                                  views: [Source.action4.rawValue: CameraView(corner: .bl)]), layout: .column)
     let osd = Inset(role: .osd, aspect: 16.0 / 9, corner: .tr, size: 0.4), cameras = [Inset(role: .camera(.action4), aspect: 4.0 / 3, corner: .bl, size: 0.3)]
     func custom() -> [Placed] { arrange(.custom, flight: 4.0 / 3, osd: osd, cameras: cameras, custom: s.custom ?? []).1 }
@@ -307,6 +308,27 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
     #expect(heard(try await build(session, quality: .final)) == before)
     session.hide(.camera(.action4), from: 4, to: 8)
     #expect(heard(try await build(session, quality: .final)) == before)
+}
+
+@Test func customStartsWithAPlaceForEachPictureTheVideoShows() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.layout = .pilot
+    // The only camera is hidden for the whole flight, so You in front gives the flight the frame's height, and so does Custom.
+    var never = session
+    never.hide(.camera(.action4), from: 0, to: 20)
+    let preset = try await build(never, quality: .final)
+    never.customise(from: .pilot)
+    #expect(never.custom?.contains { $0.role == .camera(.action4) } == false)
+    #expect(try await build(never, quality: .final).placed(at: 10) == preset.placed(at: 10))
+    // Hidden for a while only, the camera keeps the place You in front gives it, wherever the line is; where it is
+    // hidden its place is empty and the others stay where they are.
+    session.hide(.camera(.action4), from: 8, to: 12)
+    let shown = try await build(session, quality: .final).placed(at: 5)
+    session.customise(from: .pilot)
+    let custom = try await build(session, quality: .final)
+    #expect(custom.placed(at: 5) == shown)
+    #expect(custom.placed(at: 10) == shown.filter { $0.role != .camera(.action4) })
 }
 
 @Test func aHiddenStretchRunsFromItsStartUpToItsEnd() {
