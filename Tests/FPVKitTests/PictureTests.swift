@@ -331,6 +331,22 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
     #expect(custom.placed(at: 10) == shown.filter { $0.role != .camera(.action4) })
 }
 
+@Test func aPictureBroughtToTheFrontIsDrawnInFront() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    // Custom starts with the camera switched off, so it has no place of its own when it is switched on again.
+    session.pilot?.views[Source.action4.rawValue]?.enabled = false
+    session.customise(from: .corners)
+    session.pilot?.views[Source.action4.rawValue]?.enabled = true
+    #expect(try await build(session, quality: .final).placed(at: 5).last?.role == .camera(.action4))
+    session.bringToFront(try #require(session.custom?.first { $0.role == .flight }))
+    let placed = try await build(session, quality: .final).placed(at: 5)
+    #expect(placed.count == 3 && placed.last?.role == .flight)
+    // Bringing another forward later puts that one in front in turn.
+    session.bringToFront(try #require(session.custom?.first { $0.role == .osd }))
+    #expect(try await build(session, quality: .final).placed(at: 5).map(\.role) == [.camera(.action4), .flight, .osd])
+}
+
 @Test func aHiddenStretchRunsFromItsStartUpToItsEnd() {
     let quad = Clip(root: 0, rel: "Q/F.MP4", kind: .flight, duration: 20, width: 4, height: 3, fps: 30, created: nil, hasAudio: false, proxy: nil)
     let fresh = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad], flights: [Flight(clip: quad.id, start: 0, end: 20, keep: true)], pilot: nil, layout: .corners)

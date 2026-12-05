@@ -355,10 +355,14 @@ extension Session {
         custom = (custom ?? []).filter { $0.role != picture.role } + [picture]
     }
 
-    /// Put one picture in front of the others in the custom layout.
+    /// Put one picture in front of the others in the custom layout. A picture that has no place of its own yet, and
+    /// is drawn in front of the rest, keeps where it is drawn now, so that it can go behind this one.
     public mutating func bringToFront(_ picture: Placed) {
+        let (flight, osd, cameras) = pictures
+        let had = custom ?? []
+        custom = had + arrange(.custom, flight: flight, osd: osd, cameras: cameras, custom: had).1.filter { p in !had.contains { $0.role == p.role } }
         var front = picture
-        front.order = ((custom ?? []).map(\.order).max() ?? 0) + 1
+        front.order = (custom?.map(\.order).max() ?? 0) + 1
         place(front)
     }
 
