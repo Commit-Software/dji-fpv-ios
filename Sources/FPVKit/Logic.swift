@@ -351,10 +351,11 @@ private func divided(_ a: Double, _ b: Double, at moments: [Double]) -> [(Double
 extension Session {
     /// Where each of the other pictures has footage in a stretch of a flight: switched on, from where each of its
     /// recordings starts to where it stops, less what was trimmed off. Where two recordings of one camera overlap, the
-    /// later starts where the earlier stops. Less than 50 ms of one is left out.
-    func footage(_ flight: Flight, from a: Double, to b: Double) -> [Overlay: [Run]] {
+    /// later starts where the earlier stops. Less than 50 ms of one is left out. `seconds` is how long a recording lasts
+    /// where the file read for it is not the one scanned, as a camera's small copy may stop sooner.
+    func footage(_ flight: Flight, from a: Double, to b: Double, seconds: [String: Double] = [:]) -> [Overlay: [Run]] {
         var footage: [Overlay: [Run]] = [:]
-        for bar in overlays(flight, from: a, to: b).sorted(by: { $0.kept.0 < $1.kept.0 }) {
+        for bar in overlays(flight, from: a, to: b, seconds: seconds).sorted(by: { $0.kept.0 < $1.kept.0 }) {
             guard let (lo, hi) = bar.shown else { continue }
             let from = max(lo, footage[bar.kind]?.last?.to ?? lo)
             if hi - from > 0.05 { footage[bar.kind, default: []].append(Run(from: from, to: hi, clip: bar.recording)) }
@@ -657,7 +658,8 @@ extension Session {
 
     /// The other pictures that run alongside a stretch of a flight (from `a` to `b` on its clock): the
     /// goggle display, and each recording of a camera filming the pilot. For drawing their tracks.
-    public func overlays(_ flight: Flight, from a: Double, to b: Double) -> [OverlayBar] {
+    /// `seconds` is how long a recording lasts where that is not as it was scanned.
+    public func overlays(_ flight: Flight, from a: Double, to b: Double, seconds: [String: Double] = [:]) -> [OverlayBar] {
         var bars: [OverlayBar] = []
         func bar(_ kind: Overlay, _ recording: String, begin: Double, length: Double, skip: Double?, drop: Double?) {
             let whole = (begin, begin + length)
@@ -668,12 +670,12 @@ extension Session {
         }
         if let osd = flight.osd, osd.enabled, let goggles = clip(osd.clip) {
             // Flight time t is goggle time t + offset.
-            bar(.osd, goggles.id, begin: -osd.offset, length: goggles.duration, skip: osd.skip, drop: osd.drop)
+            bar(.osd, goggles.id, begin: -osd.offset, length: seconds[goggles.id] ?? goggles.duration, skip: osd.skip, drop: osd.drop)
         }
         if let pilot, let epoch = clip(flight.clip)?.epoch {
             for shot in pilot.shots {
                 guard pilot.view(shot.source)?.enabled == true, let camera = clip(shot.clip) else { continue }
-                bar(.camera(shot.source), camera.id, begin: pilot.begin(shot) - epoch, length: camera.duration, skip: shot.skip, drop: shot.drop)
+                bar(.camera(shot.source), camera.id, begin: pilot.begin(shot) - epoch, length: seconds[camera.id] ?? camera.duration, skip: shot.skip, drop: shot.drop)
             }
         }
         return bars
