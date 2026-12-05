@@ -405,11 +405,13 @@ struct TimeStrip: View {
                             var struck = pictures
                             struck.clip(to: Path(dim))
                             struck.fill(Path(dim), with: .color(.black.opacity(0.62)))
-                            var lines = Path()
-                            var at = dim.minX - thin
-                            while at < dim.maxX { lines.move(to: CGPoint(x: at, y: dim.maxY)); lines.addLine(to: CGPoint(x: at + thin, y: dim.minY)); at += 7 }
-                            struck.stroke(lines, with: .color(track.color.opacity(0.75)), lineWidth: 1.5)
+                            // Only the lines on screen are drawn; they keep their places as the strip moves.
                             let seen = (max(dim.minX, 0), min(dim.maxX, size.width))
+                            var lines = Path()
+                            let before = max(0, ((seen.0 - dim.minX) / 7).rounded(.down)) * 7
+                            var at = dim.minX - thin + before
+                            while at < seen.1 { lines.move(to: CGPoint(x: at, y: dim.maxY)); lines.addLine(to: CGPoint(x: at + thin, y: dim.minY)); at += 7 }
+                            struck.stroke(lines, with: .color(track.color.opacity(0.75)), lineWidth: 1.5)
                             if seen.1 - seen.0 > 56 {
                                 struck.draw(Text("Hidden").font(.system(size: 9, weight: .bold)).foregroundStyle(.white),
                                             at: CGPoint(x: (seen.0 + seen.1) / 2, y: dim.midY))
