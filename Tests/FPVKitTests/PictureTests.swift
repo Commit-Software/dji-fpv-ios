@@ -492,3 +492,56 @@ private func drawn(_ built: Built, at position: Double) -> [Placed] {
     let behind = stride(from: 0.005, to: built.seconds, by: 0.01).filter { built.placed(at: $0).last?.role != .flight }
     #expect(behind.isEmpty)
 }
+
+@Test func aShorterSmallCopyLeavesTheNextRecordingItsFootage() async throws {
+    // Two recordings of the Action 4: from 0 to 15 s and from 14 to 30 s. The small copy of the first stops at 13 s.
+    var session = try await day(seconds: 30, cameras: [(.action4, 15)], sound: true)
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    try await recording("A2.mov", in: session.roots[0], seconds: 16, width: 64, height: 48, sound: true)
+    try await recording("A.LRF", in: session.roots[0], seconds: 13, width: 64, height: 48, sound: true)
+    let first = try #require(session.clips.firstIndex { $0.rel == "A.mov" })
+    session.clips[first].proxy = "A.LRF"
+    let second = Clip(root: 0, rel: "A2.mov", kind: .action4, duration: 16, width: 64, height: 48, fps: 5, created: nil, hasAudio: true, proxy: nil)
+    session.clips.append(second)
+    session.pilot?.shots.append(Shot(clip: second.id, source: .action4, begin: 1014))
+    // The preview shows the second recording from where it starts, as the small copy of the first has stopped by then.
+    let built = try await build(session, quality: .preview)
+    #expect(!built.placed(at: 13.5).contains { $0.role == .camera(.action4) })
+    #expect(built.placed(at: 14.5).contains { $0.role == .camera(.action4) })
+    #expect(blanks(built).isEmpty)
+    if #available(macOS 15, *) { #expect(valid(built)) }
+}
+
+@Test func aHideOfAPictureThatCannotAppearChangesNothing() async throws {
+    // A 30 s flight: the Osmo 360 records for its first 2 s, too short to be shown in all of it, and the Action 4
+    // records at another time.
+    var session = try await day(seconds: 30, cameras: [(.action4, 30), (.osmo360, 2)])
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.pilot?.shots[0].begin = 2000
+    // With the goggle display hidden for the first 3 s, the Osmo 360 has 2 s of those 3, and is shown there.
+    session.flights[0].hidden = [Hide(picture: .osd, start: 0, end: 3)]
+    #expect(try await build(session, quality: .final).placed(at: 1).contains { $0.role == .camera(.osmo360) })
+    // Switched off, the goggle display cannot appear, so the hide it kept changes nothing.
+    session.flights[0].osd?.enabled = false
+    #expect(try await build(session, quality: .final).placed(at: 1).map(\.role) == [.flight])
+    // Nor does a hide of the Action 4, which has no recording in the flight.
+    session.flights[0].hidden = [Hide(picture: .camera(.action4), start: 0, end: 3)]
+    #expect(try await build(session, quality: .final).placed(at: 1).map(\.role) == [.flight])
+}
+
+@Test func theVideoAndTheHideButtonAgreeAtTheEndOfAPiece() async throws {
+    // The flight is cut from 10.0005 to 12 s, and the goggle display is hidden from 10.0008 s on.
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.flights[0].cuts = [Cut(start: 10.0005, end: 12)]
+    session.flights[0].hidden = [Hide(picture: .osd, start: 10.0008, end: 20)]
+    let flight = session.flights[0]
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        // Up to the cut, the video's clock and the flight's are the same.
+        for at in [9.99, 9.9996, 9.9999, 10.0, 10.0004] {
+            #expect(built.placed(at: at).contains { $0.role == .osd } == !flight.hides(.osd, at: at), "at \(at)")
+        }
+        #expect(blanks(built).isEmpty)
+    }
+}
