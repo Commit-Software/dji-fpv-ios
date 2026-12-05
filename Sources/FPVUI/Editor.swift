@@ -244,6 +244,16 @@ final class EditorModel: ObservableObject {
         player.seek(to: CMTime(seconds: playhead.time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    /// Keep a picture of the custom layout where a drag left it. A place that is new puts the video together again; one
+    /// it already had changes nothing, so the video is drawn as the edit has it again instead of as during the drag.
+    func place(_ picture: Placed) {
+        let before = session
+        edit { $0.place(picture) }
+        guard !session.changed(from: before), let built, let item = player.currentItem else { return }
+        item.videoComposition = built.video
+        player.seek(to: CMTime(seconds: playhead.time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     /// Put an end of a piece where it was dragged to.
     func moveEdge(_ mark: Mark, start: Bool, to time: Double) {
         peeking = false

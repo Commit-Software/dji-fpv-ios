@@ -108,7 +108,7 @@ struct Placing: View {
 
     /// Keep the picture being moved where the finger left it, and let go of it.
     private func finish() {
-        if let held { model.edit { $0.place(held) } }
+        if let held { model.place(held) }
         (grip, held) = (nil, nil)
     }
 
