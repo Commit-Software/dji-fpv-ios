@@ -5,14 +5,15 @@ import Testing
 
 // Which pictures the video shows, and where: hiding one for a while, and placing each by hand.
 
-/// A short grey recording, for putting a video together without real footage. With `sound`, it has a silent sound track.
-private func recording(_ name: String, in folder: URL, seconds: Int, width: Int, height: Int, sound: Bool = false) async throws {
+/// A short grey recording, for putting a video together without real footage. With `sound`, it has a silent sound track;
+/// without `picture`, it has only that.
+private func recording(_ name: String, in folder: URL, seconds: Int, width: Int, height: Int, sound: Bool = false, picture: Bool = true) async throws {
     let writer = try AVAssetWriter(outputURL: folder.appendingPathComponent(name), fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.jpeg, AVVideoWidthKey: width, AVVideoHeightKey: height])
     let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
     ])
-    writer.add(input)
+    if picture { writer.add(input) }
     // A second of sound at a time, 8000 samples of 16 bits.
     var format = AudioStreamBasicDescription(mSampleRate: 8000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
                                              mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
@@ -34,14 +35,14 @@ private func recording(_ name: String, in folder: URL, seconds: Int, width: Int,
             while !audio.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
             audio.append(samples!)
         }
-        for i in (second * 5)..<(second * 5 + 5) {
+        for i in (second * 5)..<(second * 5 + 5) where picture {
             while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, frames.pixelBufferPool!, &buffer)
             frames.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 5))
         }
     }
-    input.markAsFinished()
+    if picture { input.markAsFinished() }
     audio?.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: CMTimeValue(seconds), timescale: 1))
     await writer.finishWriting()
@@ -565,5 +566,56 @@ private func places(_ session: Session, at position: Double) async throws -> [Ro
             #expect(built.placed(at: at).contains { $0.role == .osd } == !flight.hides(.osd, at: at), "at \(at)")
         }
         #expect(blanks(built).isEmpty)
+    }
+}
+
+@Test func anUnreadableRecordingTheVideoDoesNotNeedIsLeftOut() async throws {
+    // The Osmo 360 films the whole 20 s flight, with sound, and a second recording of it from 5 to 10 s is missing.
+    var session = try await day(cameras: [(.osmo360, 20)], sound: true)
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    let missing = Clip(root: 0, rel: "O2.mov", kind: .osmo360, duration: 5, width: 64, height: 48, fps: 5, created: nil, hasAudio: true, proxy: nil)
+    session.clips.append(missing)
+    session.pilot?.shots.append(Shot(clip: missing.id, source: .osmo360, begin: 1005))
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        #expect(built.placed(at: 7).contains { $0.role == .camera(.osmo360) })
+        #expect(blanks(built).isEmpty)
+    }
+}
+
+@Test func aHideOfACameraWhoseSmallCopyStopsBeforeTheFlightChangesNothingInThePreview() async throws {
+    // The Action 4's 15 s recording ends 1 s into the 20 s flight, but its small copy stops 1 s before the flight starts.
+    // The Osmo 360 films from 2 to 3 s and from 10 to 12 s: 3 s in all, enough to be shown in the whole flight.
+    var session = try await day(cameras: [(.action4, 15), (.osmo360, 1)])
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    try await recording("A.LRF", in: session.roots[0], seconds: 13, width: 64, height: 48)
+    let action = try #require(session.clips.firstIndex { $0.rel == "A.mov" })
+    session.clips[action].proxy = "A.LRF"
+    session.pilot?.shots[0].begin = 986
+    session.pilot?.shots[1].begin = 1002
+    try await recording("O2.mov", in: session.roots[0], seconds: 2, width: 64, height: 48)
+    let second = Clip(root: 0, rel: "O2.mov", kind: .osmo360, duration: 2, width: 64, height: 48, fps: 5, created: nil, hasAudio: false, proxy: nil)
+    session.clips.append(second)
+    session.pilot?.shots.append(Shot(clip: second.id, source: .osmo360, begin: 1010))
+    // The preview has no Action 4 picture in the flight, so a hide of it from 5 s on changes nothing there.
+    session.flights[0].hidden = [Hide(picture: .camera(.action4), start: 5, end: 25)]
+    let built = try await build(session, quality: .preview)
+    #expect(built.placed(at: 2.5).contains { $0.role == .camera(.osmo360) })
+    #expect(built.placed(at: 11).contains { $0.role == .camera(.osmo360) })
+    #expect(blanks(built).isEmpty)
+}
+
+@Test func aGoggleRecordingWithNoPictureIsAPictureThatCannotAppear() async throws {
+    // A 30 s flight: the Osmo 360 records for its first 2 s, and the Action 4 records at another time. The goggle
+    // display is hidden for the first 3 s, but its recording has been replaced by one with sound only.
+    var session = try await day(seconds: 30, cameras: [(.action4, 30), (.osmo360, 2)])
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.pilot?.shots[0].begin = 2000
+    session.flights[0].hidden = [Hide(picture: .osd, start: 0, end: 3)]
+    try FileManager.default.removeItem(at: session.roots[0].appendingPathComponent("G.mov"))
+    try await recording("G.mov", in: session.roots[0], seconds: 30, width: 64, height: 36, sound: true, picture: false)
+    // So the hide it kept changes nothing: the Osmo 360 is too short to be shown.
+    for quality in [Quality.preview, .final] {
+        #expect(try await build(session, quality: quality).placed(at: 1).map(\.role) == [.flight])
     }
 }

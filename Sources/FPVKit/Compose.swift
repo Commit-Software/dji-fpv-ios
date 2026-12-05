@@ -411,16 +411,17 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
             guard whole > 0.1 else { continue }
             marks.append(Mark(flight: flight.clip, outro: false, at: cursor.seconds, start: start, length: whole))
             // Each picture shown somewhere in the piece goes in once, recording by recording, and so does the sound. Where
-            // each has footage is planned from the files that go in, as a camera's small copy may stop sooner, and the
-            // parts then say where each is drawn, going by what went in.
+            // each has footage is planned from the files that go in, as a camera's small copy may stop sooner: one that
+            // cannot be read, or has no picture, has none. The parts then say where each is drawn, going by what went in.
             _ = try put(track(.flight), picture, from: start, length: whole, at: cursor, limit: main.seconds)
-            let shown = Set(session.parts(flight, from: start, to: start + whole).flatMap(\.shown.keys))
             var seconds: [String: Double] = [:]
-            for bar in session.overlays(flight, from: start, to: start + whole) where shown.contains(bar.kind) {
+            for bar in session.overlays(flight, from: start, to: start + whole) {
                 guard let recording = session.clip(bar.recording) else { continue }
-                seconds[recording.id] = try await open(recording, small: small && bar.kind != .osd).seconds
+                let found = try? await open(recording, small: small && bar.kind != .osd)
+                seconds[recording.id] = found.flatMap { $0.video.isEmpty ? nil : $0.seconds } ?? 0
             }
             let planned = session.footage(flight, from: start, to: start + whole, seconds: seconds)
+            let shown = Set(flight.parts(from: start, to: start + whole, footage: planned).flatMap(\.shown.keys))
             var footage = planned.mapValues { _ in [Run]() }
             if let osd = flight.osd, shown.contains(.osd), let goggles = session.clip(osd.clip) {
                 let found = try await open(goggles, small: false)
