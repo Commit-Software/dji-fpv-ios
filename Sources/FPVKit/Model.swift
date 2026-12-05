@@ -142,13 +142,6 @@ public struct Flight: Codable, Identifiable, Hashable, Sendable {
         hidden?.contains { $0.picture == picture && $0.start < time && time < $0.end } ?? false
     }
 
-    /// A stretch of the flight in parts, divided wherever a picture is left out or comes back, so each part
-    /// shows the same pictures throughout.
-    public func scenes(from a: Double, to b: Double) -> [(Double, Double)] {
-        let edges = Set((hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start, $0.end] }).filter { $0 > a + 0.05 && $0 < b - 0.05 }.sorted()
-        return Array(zip([a] + edges, edges + [b]))
-    }
-
     /// The stretches that are used, in seconds of the flight clip.
     public var pieces: [(Double, Double)] {
         var out: [(Double, Double)] = []

@@ -5,44 +5,107 @@ import Testing
 
 // Which pictures the video shows, and where: hiding one for a while, and placing each by hand.
 
-/// A short grey recording, for putting a video together without real footage.
-private func recording(_ name: String, in folder: URL, seconds: Int, width: Int, height: Int) async throws {
+/// A short grey recording, for putting a video together without real footage. With `sound`, it has a silent sound track.
+private func recording(_ name: String, in folder: URL, seconds: Int, width: Int, height: Int, sound: Bool = false) async throws {
     let writer = try AVAssetWriter(outputURL: folder.appendingPathComponent(name), fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.jpeg, AVVideoWidthKey: width, AVVideoHeightKey: height])
     let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
     ])
     writer.add(input)
+    // A second of sound at a time, 8000 samples of 16 bits.
+    var format = AudioStreamBasicDescription(mSampleRate: 8000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+                                             mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+    var described: CMAudioFormatDescription?
+    CMAudioFormatDescriptionCreate(allocator: nil, asbd: &format, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &described)
+    let audio = sound ? AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: described) : nil
+    if let audio { writer.add(audio) }
     writer.startWriting()
     writer.startSession(atSourceTime: .zero)
-    for i in 0..<(seconds * 5) {
-        while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
-        var buffer: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, frames.pixelBufferPool!, &buffer)
-        frames.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 5))
+    for second in 0..<seconds {
+        if let audio {
+            var block: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: 16000, blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+                                               dataLength: 16000, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+            CMBlockBufferFillDataBytes(with: 0, blockBuffer: block!, offsetIntoDestination: 0, dataLength: 16000)
+            var samples: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block!, formatDescription: described!, sampleCount: 8000,
+                                                                 presentationTimeStamp: CMTime(value: CMTimeValue(second), timescale: 1), packetDescriptions: nil, sampleBufferOut: &samples)
+            while !audio.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
+            audio.append(samples!)
+        }
+        for i in (second * 5)..<(second * 5 + 5) {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, frames.pixelBufferPool!, &buffer)
+            frames.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 5))
+        }
     }
     input.markAsFinished()
+    audio?.markAsFinished()
     writer.endSession(atSourceTime: CMTime(value: CMTimeValue(seconds), timescale: 1))
     await writer.finishWriting()
 }
 
-/// A day of twenty seconds of flying with the goggle display and a camera on the pilot running the whole time.
-private func day() async throws -> Session {
+/// A day of flying, twenty seconds unless asked, with the goggle display running the whole time and cameras on the
+/// pilot that start with the flight, each recording for as long as given: the Action 4 for the whole flight unless asked.
+private func day(seconds: Int = 20, cameras: [(Source, Int)] = [(.action4, 20)], sound: Bool = false) async throws -> Session {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fpv-pictures-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    try await recording("F.mov", in: folder, seconds: 20, width: 64, height: 48)
-    try await recording("G.mov", in: folder, seconds: 20, width: 64, height: 36)
-    try await recording("A.mov", in: folder, seconds: 20, width: 64, height: 48)
-    let quad = Clip(root: 0, rel: "F.mov", kind: .flight, duration: 20, width: 64, height: 48, fps: 5, created: Date(timeIntervalSince1970: 1000), hasAudio: false, proxy: nil)
-    let goggles = Clip(root: 0, rel: "G.mov", kind: .goggles, duration: 20, width: 64, height: 36, fps: 5, created: nil, hasAudio: false, proxy: nil)
-    let camera = Clip(root: 0, rel: "A.mov", kind: .action4, duration: 20, width: 64, height: 48, fps: 5, created: nil, hasAudio: false, proxy: nil)
-    var flight = Flight(clip: quad.id, start: 0, end: 20, keep: true)
+    try await recording("F.mov", in: folder, seconds: seconds, width: 64, height: 48)
+    try await recording("G.mov", in: folder, seconds: seconds, width: 64, height: 36)
+    let quad = Clip(root: 0, rel: "F.mov", kind: .flight, duration: Double(seconds), width: 64, height: 48, fps: 5, created: Date(timeIntervalSince1970: 1000), hasAudio: false, proxy: nil)
+    let goggles = Clip(root: 0, rel: "G.mov", kind: .goggles, duration: Double(seconds), width: 64, height: 36, fps: 5, created: nil, hasAudio: false, proxy: nil)
+    var clips = [quad, goggles], shots: [Shot] = [], views: [String: CameraView] = [:]
+    for (source, length) in cameras {
+        let name = source == .action4 ? "A.mov" : "O.mov"
+        try await recording(name, in: folder, seconds: length, width: 64, height: 48, sound: sound)
+        let camera = Clip(root: 0, rel: name, kind: source == .action4 ? .action4 : .osmo360, duration: Double(length), width: 64, height: 48, fps: 5, created: nil, hasAudio: sound, proxy: nil)
+        clips.append(camera)
+        shots.append(Shot(clip: camera.id, source: source, begin: 1000))
+        views[source.rawValue] = CameraView(corner: source == .action4 ? .bl : .br)
+    }
+    var flight = Flight(clip: quad.id, start: 0, end: Double(seconds), keep: true)
     flight.osd = Osd(clip: goggles.id, offset: 0, autoOffset: 0, score: 1)
-    var session = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad, goggles, camera], flights: [flight],
-                          pilot: Pilot(shift: 0, autoShift: 0, slack: 0, placed: "clock", shots: [Shot(clip: camera.id, source: .action4, begin: 1000)],
-                                       views: [Source.action4.rawValue: CameraView(corner: .bl)]), layout: .corners)
+    var session = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: clips, flights: [flight],
+                          pilot: Pilot(shift: 0, autoShift: 0, slack: 0, placed: "clock", shots: shots, views: views), layout: .corners)
     session.roots = [folder]
     return session
+}
+
+extension Session {
+    /// Leave a picture out of the first flight from one moment to another, as the timeline does it.
+    fileprivate mutating func hide(_ picture: Overlay, from a: Double, to b: Double) {
+        let clip = flights[0].clip
+        _ = split(clip, at: a, in: .picture(picture))
+        _ = split(clip, at: b, in: .picture(picture))
+        _ = removePiece(clip, at: (a + b) / 2, in: .picture(picture))
+    }
+}
+
+/// The moments of the video, every hundredth of a second, where a picture has a place in the frame but nothing of
+/// it to draw there, so its place is left black.
+private func blanks(_ built: Built) -> [Double] {
+    stride(from: 0.005, to: built.seconds, by: 0.01).filter { at in
+        let time = CMTime(seconds: at, preferredTimescale: 60000)
+        guard let scene = built.video.instructions.lazy.compactMap({ $0 as? SceneInstruction }).first(where: { $0.timeRange.containsTime(time) }) else { return true }
+        return scene.layers.contains { footage(built.composition.track(withTrackID: $0.track), at: time) == nil }
+    }
+}
+
+/// What a track of the video plays at a moment, if anything.
+private func footage(_ track: AVCompositionTrack?, at time: CMTime) -> AVCompositionTrackSegment? {
+    // The segment asked for is the nearest one, which may be before or after the moment.
+    track?.segment(forTrackTime: time).flatMap { !$0.isEmpty && $0.timeMapping.target.containsTime(time) ? $0 : nil }
+}
+
+/// Which recording the video's sound comes from, every tenth of a second; nil where there is none.
+private func heard(_ built: Built) -> [String?] {
+    let tracks = built.composition.tracks(withMediaType: .audio)
+    return stride(from: 0.05, to: built.seconds, by: 0.1).map { at in
+        let time = CMTime(seconds: at, preferredTimescale: 60000)
+        return tracks.lazy.compactMap { footage($0, at: time) }.first?.sourceURL?.lastPathComponent
+    }
 }
 
 @Test func aPictureCanBeHiddenForAWhile() {
@@ -194,4 +257,54 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
     #expect(close(resized(rect, corner: .br, to: CGPoint(x: 1.5, y: 0.6), reach: .zero), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.25)))
     #expect(close(resized(rect, corner: .br, to: CGPoint(x: 0.99, y: 0.6), reach: reach), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.25)))
     #expect(close(resized(rect, corner: .br, to: CGPoint(x: 0.4, y: 0.4), reach: .zero), CGRect(x: 0.5, y: 0.5, width: 0.08, height: 0.04)))
+}
+
+@Test func whereACameraStopsTheOthersTakeItsPlace() async throws {
+    // You in front: the Action 4 films the whole flight and the Osmo 360 stops at 14 s; the Action 4 is hidden from 10 to 20.
+    var session = try await day(seconds: 30, cameras: [(.action4, 30), (.osmo360, 14)])
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.layout = .pilot
+    session.hide(.camera(.action4), from: 10, to: 20)
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        #expect(built.placed(at: 5).first?.role == .camera(.action4))
+        #expect(built.placed(at: 12).first?.role == .camera(.osmo360))
+        // Once the Osmo 360 stops, no camera is left, so the flight has the frame's height.
+        #expect(built.placed(at: 16).map(\.role) == [.flight, .osd])
+        #expect(built.placed(at: 16).first?.rect.height == 1) // the flight
+        #expect(built.placed(at: 25).first?.role == .camera(.action4))
+        #expect(blanks(built).isEmpty)
+    }
+}
+
+@Test func hiddenStretchesThatEndCloseTogetherKeepEveryPicture() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.hide(.osd, from: 8, to: 15)
+    session.hide(.camera(.action4), from: 8.04, to: 16)
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        // For the 40 ms between the two, the flight and the Action 4 are drawn, each with its footage.
+        #expect(Set(built.placed(at: 8.02).map(\.role)) == [.flight, .camera(.action4)])
+        #expect(Set(built.placed(at: 8.06).map(\.role)) == [.flight])
+        #expect(blanks(built).isEmpty)
+    }
+    // A flight that starts in those 40 ms still shows the Action 4 until it is hidden.
+    _ = session.trim(session.flights[0].clip, at: 8.02, start: true)
+    let built = try await build(session, quality: .final)
+    #expect(Set(built.placed(at: 0.01).map(\.role)) == [.flight, .camera(.action4)])
+    #expect(Set(built.placed(at: 0.03).map(\.role)) == [.flight])
+    #expect(blanks(built).isEmpty)
+}
+
+@Test func hidingAPictureDoesNotChangeWhatIsHeard() async throws {
+    // The Action 4 records with sound until 12 s and the Osmo 360 throughout; the Action 4's is the sound used.
+    var session = try await day(seconds: 30, cameras: [(.action4, 12), (.osmo360, 30)], sound: true)
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    let before = heard(try await build(session, quality: .final))
+    #expect(before[50] == "A.mov")
+    session.hide(.osd, from: 10, to: 20)
+    #expect(heard(try await build(session, quality: .final)) == before)
+    session.hide(.camera(.action4), from: 4, to: 8)
+    #expect(heard(try await build(session, quality: .final)) == before)
 }
