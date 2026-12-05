@@ -200,8 +200,9 @@ struct EditorView: View {
         Panel {
             Text("How the pictures share the screen").font(.headline)
             LayoutPicker(layout: session.layout, custom: session.custom ?? []) { option in
-                // Custom starts as the layout that was showing; after that it keeps where things were put.
-                if option == .custom, session.custom == nil { model.edit { $0.customise(from: $0.layout) } } else { model.session.layout = option }
+                // Custom starts as the layout that was showing; after that it keeps where things were put. Each choice is
+                // its own step to undo.
+                model.edit { s in if option == .custom, s.custom == nil { s.customise(from: s.layout) } else { s.layout = option } }
             }
             Text("Blue is the flight, green the goggle display, orange the cameras filming you.")
                 .font(.footnote).foregroundStyle(.secondary)
