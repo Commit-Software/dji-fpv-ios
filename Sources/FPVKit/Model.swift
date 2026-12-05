@@ -24,13 +24,14 @@ public enum Corner: String, Codable, CaseIterable, Sendable, Identifiable {
 }
 
 public enum Layout: String, Codable, CaseIterable, Sendable, Identifiable {
-    case corners, column, pilot
+    case corners, column, pilot, custom
     public var id: String { rawValue }
     public var name: String {
         switch self {
         case .corners: "Corners"
         case .column: "Side column"
         case .pilot: "You in front"
+        case .custom: "Custom"
         }
     }
 }
@@ -242,6 +243,8 @@ public struct Session: Codable, Identifiable, Sendable {
     public var flights: [Flight]
     public var pilot: Pilot?
     public var layout: Layout = .corners
+    /// Where each picture goes in the custom layout, on a wide frame.
+    public var custom: [Placed]?
     /// True while the edit is as it was opened, before the automatic trim and line-up has been run:
     /// every flight whole, the other pictures placed by their clocks alone.
     public var quick: Bool?
@@ -252,7 +255,7 @@ public struct Session: Codable, Identifiable, Sendable {
     /// The picked folders, in the order `Clip.root` counts them. Set when the session is opened.
     public var roots: [URL] = []
 
-    enum CodingKeys: String, CodingKey { case id, name, created, clips, flights, pilot, layout, quick, music, soundVolume }
+    enum CodingKeys: String, CodingKey { case id, name, created, clips, flights, pilot, layout, custom, quick, music, soundVolume }
 
     public func clip(_ id: String) -> Clip? { clips.first { $0.id == id } }
     public func url(_ clip: Clip) -> URL { roots[clip.root].appendingPathComponent(clip.rel) }

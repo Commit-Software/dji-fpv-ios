@@ -108,6 +108,9 @@ struct EditorView: View {
     private var preview: some View {
         PlayerSurface(player: model.player)
             .aspectRatio(session.widescreen ? 16 / 9 : 4 / 3, contentMode: .fit)
+            .overlay {
+                if tool == .layout, session.layout == .custom, model.built != nil { Placing(model: model, playhead: model.playhead) }
+            }
             .frame(maxHeight: sideBySide ? .infinity : 215)
             .frame(maxWidth: .infinity)
             .background(.black)
@@ -196,13 +199,31 @@ struct EditorView: View {
     @ViewBuilder private var layout: some View {
         Panel {
             Text("How the pictures share the screen").font(.headline)
-            LayoutPicker(layout: $model.session.layout)
+            LayoutPicker(layout: session.layout, custom: session.custom ?? []) { option in
+                // Custom starts as the layout that was showing; after that it keeps where things were put.
+                if option == .custom, session.custom == nil { model.edit { $0.customise(from: $0.layout) } } else { model.session.layout = option }
+            }
             Text("Blue is the flight, green the goggle display, orange the cameras filming you.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        Text(session.layout == .corners ? "In Corners, each small picture can be moved and sized under Pictures."
-             : "Switch to Corners to move and size each small picture yourself.")
-            .font(.footnote).foregroundStyle(.secondary)
+        if session.layout == .custom {
+            Panel {
+                Text("Drag a picture on the video to move it, and the dot at one of its corners to size it. It settles on the edges and the middle of the screen.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Menu {
+                    ForEach(FPVKit.Layout.allCases.filter { $0 != .custom }) { preset in
+                        Button(preset.name) { model.edit { $0.customise(from: preset) } }
+                    }
+                } label: {
+                    Label("Reset to a preset", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
+        } else {
+            Text(session.layout == .corners ? "In Corners, each small picture can be moved and sized under Pictures. Choose Custom to put each picture anywhere."
+                 : "Choose Custom to put each picture anywhere, or Corners to move and size the small ones under Pictures.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 
     // MARK: Line up

@@ -236,6 +236,14 @@ final class EditorModel: ObservableObject {
         session = next
     }
 
+    /// Draw the video again with a picture of the custom layout where a finger has it, before the change is made,
+    /// without putting the video together again.
+    func dragging(_ picture: Placed) {
+        guard let built, let item = player.currentItem else { return }
+        item.videoComposition = built.moving(picture)
+        player.seek(to: CMTime(seconds: playhead.time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     /// Put an end of a piece where it was dragged to.
     func moveEdge(_ mark: Mark, start: Bool, to time: Double) {
         peeking = false
@@ -318,6 +326,7 @@ final class EditorModel: ObservableObject {
                             case "soundDelete": cut(.delete, in: .sound)
                             case "gogglesSplit": cut(.split, in: .picture(.osd))
                             case "gogglesHide": hide(.osd)
+                            case "custom": edit { $0.customise(from: $0.layout) }
                             case "slideGoggles": if let mark = built?.mark(at: playhead.time), let by = parts.last.flatMap({ Double($0) }) { edit { $0.nudge(osdOf: mark.flight, later: by) } }
                             case "slideCamera": if let by = parts.last.flatMap({ Double($0) }) { edit { $0.nudge(.action4, later: by, together: false) } }
                             case "dragEnd": if let mark = built?.mark(at: playhead.time), let by = parts.last.flatMap({ Double($0) }) { moveEdge(mark, start: false, to: mark.start + mark.length + by) }
@@ -457,7 +466,7 @@ final class EditorModel: ObservableObject {
 extension Session {
     /// Whether anything that is saved differs (the folders it reads from are not part of that).
     func changed(from other: Session) -> Bool {
-        flights != other.flights || pilot != other.pilot || layout != other.layout || name != other.name || clips != other.clips
+        flights != other.flights || pilot != other.pilot || layout != other.layout || custom != other.custom || name != other.name || clips != other.clips
             || music != other.music || soundVolume != other.soundVolume
     }
 }

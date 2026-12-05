@@ -306,12 +306,45 @@ extension Session {
         let shown = pilot.sources.filter { pilot.view($0)?.enabled == true }
         switch layout {
         case .corners: return nil
+        case .custom: return custom?.first { $0.role == .camera(source) }.map { $0.rect.width * wideCanvas / $0.rect.height }
         case .pilot: return shown.first == source ? wideCanvas : nil
         case .column:
             let osd = flights.contains { $0.keep && $0.osd?.enabled == true } ? column : 0.0
             let share = min(tallest, (1 - osd) / Double(max(1, shown.count)))
             return column * wideCanvas / share
         }
+    }
+
+    /// Every picture the video can show, as the layouts take them: the shape of the first flight used, the
+    /// goggle display and each camera that is switched on.
+    var pictures: (flight: Double, osd: Inset?, cameras: [Inset]) {
+        let used = flights.filter(\.keep)
+        let osd = used.lazy.compactMap { f in
+            f.osd.flatMap { o in o.enabled ? self.clip(o.clip).map { Inset(role: .osd, aspect: $0.aspect, corner: o.corner, size: o.size) } : nil }
+        }.first
+        let cameras = pilot.map { p in
+            p.sources.compactMap { s in p.view(s).flatMap { $0.enabled ? Inset(role: .camera(s), aspect: $0.aspect, corner: $0.corner, size: $0.size) : nil } }
+        } ?? []
+        return (used.first.flatMap { clip($0.clip)?.aspect } ?? 4.0 / 3, osd, cameras)
+    }
+
+    /// Switch to the custom layout, starting from `preset`: each picture goes where that preset puts it.
+    public mutating func customise(from preset: Layout) {
+        let (flight, osd, cameras) = pictures
+        custom = onWide(preset, flight: flight, osd: osd, cameras: cameras, custom: custom ?? [])
+        layout = .custom
+    }
+
+    /// Put one picture somewhere else in the custom layout.
+    public mutating func place(_ picture: Placed) {
+        custom = (custom ?? []).filter { $0.role != picture.role } + [picture]
+    }
+
+    /// Put one picture in front of the others in the custom layout.
+    public mutating func bringToFront(_ picture: Placed) {
+        var front = picture
+        front.order = ((custom ?? []).map(\.order).max() ?? 0) + 1
+        place(front)
     }
 
     /// Show a picture `later` seconds later than now (earlier if negative). The goggle display

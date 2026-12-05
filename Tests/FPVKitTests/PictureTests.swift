@@ -106,3 +106,92 @@ private func day() async throws -> Session {
     #expect(try JSONDecoder().decode(Flight.self, from: saved) == flight)
     #expect(String(decoding: saved, as: UTF8.self).contains(#""picture":"osmo360""#))
 }
+
+private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
+    guard let a else { return false }
+    return [a.minX - b.minX, a.minY - b.minY, a.width - b.width, a.height - b.height].allSatisfy { abs($0) < 0.0001 }
+}
+
+@Test func theCustomLayoutStartsAsThePresetThatWasShowing() {
+    let quad = Clip(root: 0, rel: "Q/F.MP4", kind: .flight, duration: 100, width: 4, height: 3, fps: 30, created: nil, hasAudio: false, proxy: nil)
+    let goggles = Clip(root: 0, rel: "G/G.MOV", kind: .goggles, duration: 100, width: 16, height: 9, fps: 30, created: nil, hasAudio: false, proxy: nil)
+    var flight = Flight(clip: quad.id, start: 0, end: 100, keep: true)
+    flight.osd = Osd(clip: goggles.id, offset: 0, autoOffset: 0, score: 1)
+    var s = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad, goggles], flights: [flight],
+                    pilot: Pilot(shift: 0, autoShift: 0, slack: 0, placed: "clock", shots: [Shot(clip: "A", source: .action4, begin: 0)],
+                                 views: [Source.action4.rawValue: CameraView(corner: .bl)]), layout: .column)
+    let osd = Inset(role: .osd, aspect: 16.0 / 9, corner: .tr, size: 0.4), cameras = [Inset(role: .camera(.action4), aspect: 4.0 / 3, corner: .bl, size: 0.3)]
+    func custom() -> [Placed] { arrange(.custom, flight: 4.0 / 3, osd: osd, cameras: cameras, custom: s.custom ?? []).1 }
+    // From the side column: every picture exactly where the column had it.
+    s.customise(from: .column)
+    #expect(s.layout == .custom && s.widescreen)
+    #expect(custom() == arrange(.column, flight: 4.0 / 3, osd: osd, cameras: cameras).1)
+    // From the corners, drawn on a 4:3 flight: the flight in the middle of the wide frame, full height, and the
+    // goggle display still over its top right corner, keeping its shape.
+    s.customise(from: .corners)
+    let placed = custom()
+    let quadRect = placed.first { $0.role == .flight }?.rect, osdRect = placed.first { $0.role == .osd }?.rect
+    #expect(close(quadRect, CGRect(x: 0.125, y: 0, width: 0.75, height: 1)))
+    #expect(abs((osdRect?.maxX ?? 0) - 0.875) < 0.0001 && osdRect?.minY == 0)
+    #expect(abs((osdRect.map { $0.width * wideCanvas / $0.height } ?? 0) - 16.0 / 9) < 0.0001)
+    // A picture that was never placed goes where Corners puts it, in front; one that is not there is not drawn.
+    let added = arrange(.custom, flight: 4.0 / 3, osd: osd, cameras: cameras + [Inset(role: .camera(.osmo360), aspect: 1, corner: .br, size: 0.2)], custom: s.custom ?? []).1
+    #expect(added.last?.role == .camera(.osmo360))
+    #expect(arrange(.custom, flight: 4.0 / 3, osd: nil, cameras: [], custom: s.custom ?? []).1.map(\.role) == [.flight])
+}
+
+@Test func theVideoUsesThePlacesPutByHand() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.customise(from: .corners)
+    var goggles = try #require(session.custom?.first { $0.role == .osd })
+    goggles.rect = CGRect(x: 0.05, y: 0.6, width: 0.3, height: 0.3)
+    session.place(goggles)
+    session.bringToFront(try #require(session.custom?.first { $0.role == .flight }))
+    let flight = session.flights[0].clip
+    _ = session.split(flight, at: 8, in: .picture(.camera(.action4)))
+    _ = session.split(flight, at: 12, in: .picture(.camera(.action4)))
+    _ = session.removePiece(flight, at: 10, in: .picture(.camera(.action4)))
+    let built = try await build(session, quality: .final)
+    #expect(built.video.renderSize == CGSize(width: 1920, height: 1080))
+    let saved = Dictionary(uniqueKeysWithValues: (session.custom ?? []).map { ($0.role, $0) })
+    #expect(built.placed(at: 5).count == 3)
+    for p in built.placed(at: 5) { #expect(p == saved[p.role]) }
+    #expect(built.placed(at: 5).last?.role == .flight) // brought to the front, so drawn last
+    // Where the camera is hidden the others stay where they were put.
+    #expect(built.placed(at: 10).map(\.role) == [.osd, .flight])
+    for p in built.placed(at: 10) { #expect(p == saved[p.role]) }
+    // While a picture is dragged, the video is drawn with it where the finger has it.
+    goggles.rect = CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.3)
+    let dragged = built.moving(goggles).instructions.compactMap { $0 as? SceneInstruction }
+    #expect(dragged.allSatisfy { $0.layers.first { $0.role == .osd }.map { $0.rect == goggles.rect } ?? true })
+}
+
+@Test func customPlacesAreSavedWithTheEdit() throws {
+    // An edit saved before there was a custom layout.
+    let old = try JSONDecoder().decode(Session.self, from: Data(#"{"id":"t","name":"t","created":0,"clips":[],"flights":[],"layout":"column"}"#.utf8))
+    #expect(old.custom == nil && old.layout == .column)
+    var session = old
+    session.layout = .custom
+    session.place(Placed(role: .camera(.action4), rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4), cover: true, order: 2))
+    session.place(Placed(role: .flight, rect: CGRect(x: 0, y: 0, width: 1, height: 1), cover: false, order: 1))
+    let saved = try JSONEncoder().encode(session)
+    let back = try JSONDecoder().decode(Session.self, from: saved)
+    #expect(back.layout == .custom && back.custom == session.custom)
+    #expect(String(decoding: saved, as: UTF8.self).contains(#""role":"action4""#))
+}
+
+@Test func aPictureSettlesOnTheFrameAndKeepsItsShape() {
+    let reach = CGSize(width: 0.02, height: 0.02)
+    // Near the left edge, it goes onto it; near the middle, its middle goes onto the middle; past the side, it comes back in.
+    #expect(close(settle(CGRect(x: 0.012, y: 0.3, width: 0.2, height: 0.2), reach: reach), CGRect(x: 0, y: 0.3, width: 0.2, height: 0.2)))
+    #expect(close(settle(CGRect(x: 0.39, y: 0.415, width: 0.2, height: 0.2), reach: reach), CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)))
+    #expect(close(settle(CGRect(x: 0.9, y: -0.1, width: 0.2, height: 0.2), reach: .zero), CGRect(x: 0.8, y: 0, width: 0.2, height: 0.2)))
+    // Dragging a corner keeps the shape and the opposite corner, and stops at the frame.
+    let rect = CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.1)
+    #expect(close(resized(rect, corner: .br, to: CGPoint(x: 0.8, y: 0.62), reach: .zero), CGRect(x: 0.5, y: 0.5, width: 0.3, height: 0.15)))
+    #expect(close(resized(rect, corner: .tl, to: CGPoint(x: 0.45, y: 0.45), reach: .zero), CGRect(x: 0.4, y: 0.45, width: 0.3, height: 0.15)))
+    #expect(close(resized(rect, corner: .br, to: CGPoint(x: 1.5, y: 0.6), reach: .zero), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.25)))
+    #expect(close(resized(rect, corner: .br, to: CGPoint(x: 0.99, y: 0.6), reach: reach), CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.25)))
+    #expect(close(resized(rect, corner: .br, to: CGPoint(x: 0.4, y: 0.4), reach: .zero), CGRect(x: 0.5, y: 0.5, width: 0.08, height: 0.04)))
+}

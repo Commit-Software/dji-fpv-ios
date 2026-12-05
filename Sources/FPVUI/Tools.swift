@@ -1,19 +1,21 @@
 import FPVKit
 import SwiftUI
 
-/// The three ways the pictures can share the frame, each drawn as a small diagram.
+/// The ways the pictures can share the frame, each drawn as a small diagram. Custom is drawn as it has been arranged.
 struct LayoutPicker: View {
-    @Binding var layout: FPVKit.Layout
+    let layout: FPVKit.Layout
+    let custom: [Placed]
+    let choose: (FPVKit.Layout) -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ForEach(FPVKit.Layout.allCases) { option in
-                Button { layout = option } label: {
+                Button { choose(option) } label: {
                     VStack(spacing: 6) {
                         diagram(option)
                             .aspectRatio(option == .corners ? 4 / 3 : 16 / 9, contentMode: .fit)
                             .frame(height: 44)
-                        Text(option.name).font(.caption).foregroundStyle(.primary)
+                        Text(option.name).font(.caption).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(8)
@@ -29,7 +31,7 @@ struct LayoutPicker: View {
     private func diagram(_ option: FPVKit.Layout) -> some View {
         let (_, placed) = arrange(option, flight: 4.0 / 3, osd: Inset(role: .osd, aspect: 16.0 / 9, corner: .tr, size: 0.4),
                                   cameras: [Inset(role: .camera(.action4), aspect: 4.0 / 3, corner: .bl, size: 0.3),
-                                            Inset(role: .camera(.osmo360), aspect: 4.0 / 3, corner: .br, size: 0.3)])
+                                            Inset(role: .camera(.osmo360), aspect: 4.0 / 3, corner: .br, size: 0.3)], custom: custom)
         return GeometryReader { area in
             ZStack(alignment: .topLeading) {
                 Color.black

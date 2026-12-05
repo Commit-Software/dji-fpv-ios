@@ -40,6 +40,21 @@ public struct Built: @unchecked Sendable {
         let scene = video.instructions.lazy.compactMap { $0 as? SceneInstruction }.first { $0.timeRange.containsTime(at) }
         return scene?.layers.map { Placed(role: $0.role, rect: $0.rect, cover: $0.cover, order: $0.order) } ?? []
     }
+    /// How this video is drawn with one picture somewhere else, to show it while it is dragged without putting
+    /// the video together again. The talking after a flight fills the frame whatever the layout, and is left as it is.
+    public func moving(_ picture: Placed) -> AVVideoComposition {
+        let moved = video.mutableCopy() as! AVMutableVideoComposition
+        moved.instructions = video.instructions.compactMap { $0 as? SceneInstruction }.map { scene in
+            guard mark(at: scene.timeRange.start.seconds)?.outro != true else { return scene }
+            return SceneInstruction(timeRange: scene.timeRange, layers: scene.layers.map { layer in
+                guard layer.role == picture.role else { return layer }
+                var layer = layer
+                (layer.rect, layer.order) = (picture.rect, picture.order)
+                return layer
+            })
+        }
+        return moved
+    }
 }
 
 struct LensSpec {
@@ -439,7 +454,7 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
                                                             lens: lens(source, first, clockAtStart: epoch + a - pilot.shift - view.shift))
                     }
                 }
-                let (shape, placed) = arrange(session.layout, flight: clip.aspect, osd: osdInset, cameras: insets)
+                let (shape, placed) = arrange(session.layout, flight: clip.aspect, osd: osdInset, cameras: insets, custom: session.custom ?? [])
                 canvas = shape
                 let specs = placed.compactMap { p -> LayerSpec? in
                     guard var spec = layers[p.role] else { return nil }

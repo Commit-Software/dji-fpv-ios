@@ -292,7 +292,7 @@ public struct FPVError: LocalizedError {
 /// layout, how each picture is shown, and any picture that was lined up by hand.
 public func carryOver(old: Session, fresh: Session) -> Session {
     var next = fresh
-    (next.id, next.name, next.created, next.layout) = (old.id, old.name, old.created, old.layout)
+    (next.id, next.name, next.created, next.layout, next.custom) = (old.id, old.name, old.created, old.layout, old.custom)
     (next.music, next.soundVolume) = (old.music, old.soundVolume)
     for i in next.flights.indices {
         guard let before = old.flights.first(where: { $0.clip == next.flights[i].clip }) else { continue }

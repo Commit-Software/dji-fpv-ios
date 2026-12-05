@@ -19,7 +19,8 @@ decisions. It uses AVFoundation and Core Image only; there is no ffmpeg and noth
 - Pairs each flight with its goggle recording and lines the two up by their motion.
 - Places the cameras on you (Action 4, Osmo 360) on the flights: the two cameras by sound, then
   against the quad by the sound of the motors starting at take-off.
-- Three layouts: corners, side column, you in front.
+- Three layouts (corners, side column, you in front), or a custom one: on the video, drag each
+  picture where you want it and size it by a corner.
 - Line-up buttons for each picture, a framing tool with key frames for the Osmo 360, trims, and
   a talking outro after a flight. The Osmo 360's two lenses are joined into the whole sphere around
   it, using the lens measurements the camera writes into each recording, and the view can look
