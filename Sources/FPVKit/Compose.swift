@@ -415,7 +415,7 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
             _ = try put(track(.flight), picture, from: start, length: whole, at: cursor, limit: main.seconds)
             let planned = session.footage(flight, from: start, to: start + whole)
             let shown = Set(flight.parts(from: start, to: start + whole, footage: planned).flatMap(\.shown.keys))
-            var footage: [Overlay: [Run]] = [:]
+            var footage = planned.mapValues { _ in [Run]() }
             if let osd = flight.osd, shown.contains(.osd), let goggles = session.clip(osd.clip) {
                 let found = try await open(goggles, small: false)
                 for run in planned[.osd] ?? [] {

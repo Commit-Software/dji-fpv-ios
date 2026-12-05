@@ -316,13 +316,13 @@ struct Part: Hashable, Sendable {
 
 extension Flight {
     /// The parts a piece of the flight, from `a` to `b` on its clock, is drawn in, given where each of the other pictures
-    /// has footage. A picture is shown where it has footage and is not hidden. A camera with footage for less than 3 s
-    /// of a stretch between the moments any picture is hidden or shown again, or for less than half of a shorter one, is
-    /// left out of that stretch: it would only flash by. The video and Custom both go by these parts, and they change
-    /// where `hides`, which the Hide button goes by, changes its answer.
+    /// that can appear in it has footage. A picture is shown where it has footage and is not hidden. A camera with
+    /// footage for less than 3 s of a stretch between the moments any of those pictures is hidden or shown again, or for
+    /// less than half of a shorter one, is left out of that stretch: it would only flash by. The video and Custom both go
+    /// by these parts, and they change where `hides`, which the Hide button goes by, changes its answer.
     func parts(from a: Double, to b: Double, footage: [Overlay: [Run]]) -> [Part] {
-        // Where a picture is hidden or shown again: where `hides` changes its answer.
-        let turns = (hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start - sameMoment, $0.end - sameMoment] }
+        // Where a picture that can appear is hidden or shown again: where `hides` changes its answer for it.
+        let turns = (hidden ?? []).filter { $0.end > $0.start && footage[$0.picture] != nil }.flatMap { [$0.start - sameMoment, $0.end - sameMoment] }
         var parts: [Part] = []
         for (lo, hi) in divided(a, b, at: turns) {
             var here: [Overlay: [Run]] = [:]
