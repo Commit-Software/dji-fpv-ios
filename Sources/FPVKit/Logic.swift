@@ -378,6 +378,34 @@ extension Session {
     }
 }
 
+/// What the video shows, for starting the custom layout from it.
+private struct Showing {
+    /// Each set of the other pictures the video shows together, and for how long, in the order they first come.
+    var sets: [(pictures: Set<Role>, seconds: Double)] = []
+    /// How the layouts take each picture, as it first comes, and the shape of the first flight.
+    var insets: [Role: Inset] = [:]
+    var flight: Double?
+    let sources: [Source]
+
+    var everyone: Set<Role> { sets.reduce(into: []) { $0.formUnion($1.pictures) } }
+
+    /// Where `layout` puts the flight and these pictures, on the wide frame.
+    func arranged(_ layout: Layout, _ pictures: Set<Role>, custom: [Placed]) -> [Placed] {
+        onWide(layout, flight: flight ?? 4.0 / 3, osd: pictures.contains(.osd) ? insets[.osd] : nil,
+               cameras: sources.compactMap { pictures.contains(.camera($0)) ? insets[.camera($0)] : nil }, custom: custom)
+    }
+
+    /// Where `layout` puts a picture for most of the time it is shown.
+    func spot(_ layout: Layout, of role: Role, custom: [Placed]) -> CGRect? {
+        var spots: [(rect: CGRect, seconds: Double)] = []
+        for set in sets {
+            guard let p = arranged(layout, set.pictures, custom: custom).first(where: { $0.role == role }) else { continue }
+            if let i = spots.firstIndex(where: { $0.rect == p.rect }) { spots[i].seconds += set.seconds } else { spots.append((p.rect, set.seconds)) }
+        }
+        return spots.max { $0.seconds < $1.seconds }?.rect
+    }
+}
+
 // MARK: - Edits the editor makes
 
 extension Session {
@@ -396,38 +424,43 @@ extension Session {
         }
     }
 
-    /// Whether a picture is shown somewhere in a flight: it is switched on, has footage in one of the flight's pieces,
-    /// and is not hidden for all of it there.
-    func shows(_ picture: Overlay, in flight: Flight) -> Bool {
-        let hidden = (flight.hidden ?? []).filter { $0.picture == picture }.map { Cut(start: $0.start, end: $0.end) }
-        return flight.pieces.contains { a, b in
-            overlays(flight, from: a, to: b).contains { bar in
-                guard bar.kind == picture, let shown = bar.shown else { return false }
-                return stretches(from: shown.0, to: shown.1, without: hidden).contains { $0.1 - $0.0 > 0.05 }
+    /// What the video shows, as the custom layout starts from it.
+    private var showing: Showing {
+        var out = Showing(sources: pilot?.sources ?? [])
+        for flight in flights where flight.keep {
+            guard let quad = clip(flight.clip) else { continue }
+            out.flight = out.flight ?? quad.aspect
+            for (a, b) in flight.pieces where min(b, quad.duration) - a > 0.1 {
+                for part in parts(flight, from: a, to: min(b, quad.duration)) {
+                    let (osd, cameras) = insets(part.shown, in: flight)
+                    for inset in (osd.map { [$0] } ?? []) + cameras where out.insets[inset.role] == nil { out.insets[inset.role] = inset }
+                    let pictures = Set(part.shown.keys.map(\.role))
+                    if let i = out.sets.firstIndex(where: { $0.pictures == pictures }) {
+                        out.sets[i].seconds += part.to - part.from
+                    } else {
+                        out.sets.append((pictures, part.to - part.from))
+                    }
+                }
             }
         }
+        return out
     }
 
-    /// Every picture the video shows somewhere, as the layouts take them: the shape of the first flight used, the
-    /// goggle display and each camera.
-    var pictures: (flight: Double, osd: Inset?, cameras: [Inset]) {
-        let used = flights.filter(\.keep)
-        let osd = used.lazy.compactMap { f in
-            f.osd.flatMap { o in self.shows(.osd, in: f) ? self.clip(o.clip).map { Inset(role: .osd, aspect: $0.aspect, corner: o.corner, size: o.size) } : nil }
-        }.first
-        let cameras = pilot.map { p in
-            p.sources.compactMap { s in
-                p.view(s).flatMap { v in used.contains { self.shows(.camera(s), in: $0) } ? Inset(role: .camera(s), aspect: v.aspect, corner: v.corner, size: v.size) : nil }
-            }
-        } ?? []
-        return (used.first.flatMap { clip($0.clip)?.aspect } ?? 4.0 / 3, osd, cameras)
-    }
-
-    /// Switch to the custom layout, starting from `preset`: each picture the video shows goes where that preset puts
-    /// it when every picture is there, wherever the line is.
+    /// Switch to the custom layout, starting from how `preset` draws the video for most of its length: each picture
+    /// shown then goes where the preset puts it then. A camera that takes over from one of those, put by the preset
+    /// where that one was for most of the time it is shown, goes there, behind it. Any other picture the video shows
+    /// goes where Corners puts it, in front.
     public mutating func customise(from preset: Layout) {
-        let (flight, osd, cameras) = pictures
-        custom = onWide(preset, flight: flight, osd: osd, cameras: cameras, custom: custom ?? [])
+        let showing = showing, had = custom ?? []
+        let most = showing.sets.max { $0.seconds < $1.seconds }?.pictures ?? []
+        var stack = showing.arranged(preset, most, custom: had).sorted { $0.order < $1.order }
+        for camera in showing.sources.map(Role.camera) where showing.everyone.contains(camera) && !stack.contains(where: { $0.role == camera }) {
+            guard let spot = showing.spot(preset, of: camera, custom: had),
+                  let i = stack.firstIndex(where: { $0.role.isCamera && $0.rect == spot }) else { continue }
+            stack.insert(Placed(role: camera, rect: spot, cover: stack[i].cover, order: 0), at: i)
+        }
+        stack = stack.enumerated().map { i, p in var p = p; p.order = i; return p }
+        custom = stack + showing.arranged(.custom, showing.everyone, custom: stack).filter { p in !stack.contains { $0.role == p.role } }
         layout = .custom
     }
 
@@ -436,12 +469,11 @@ extension Session {
         custom = (custom ?? []).filter { $0.role != picture.role } + [picture]
     }
 
-    /// Put one picture in front of the others in the custom layout. A picture that has no place of its own yet, and
-    /// is drawn in front of the rest, keeps where it is drawn now, so that it can go behind this one.
+    /// Put one picture in front of the others in the custom layout. Each picture the video shows that has no place of
+    /// its own yet, and so is drawn in front of the rest, first keeps where it is drawn, so that it can go behind this one.
     public mutating func bringToFront(_ picture: Placed) {
-        let (flight, osd, cameras) = pictures
-        let had = custom ?? []
-        custom = had + arrange(.custom, flight: flight, osd: osd, cameras: cameras, custom: had).1.filter { p in !had.contains { $0.role == p.role } }
+        let showing = showing, had = custom ?? []
+        custom = had + showing.arranged(.custom, showing.everyone, custom: had).filter { p in !had.contains { $0.role == p.role } }
         var front = picture
         front.order = (custom?.map(\.order).max() ?? 0) + 1
         place(front)
@@ -708,6 +740,20 @@ extension Session {
 
 /// One of the pictures shown with the flight.
 public enum Overlay: Hashable, Sendable { case osd, camera(Source) }
+
+extension Overlay {
+    /// The picture as the layouts know it.
+    var role: Role {
+        switch self {
+        case .osd: .osd
+        case .camera(let source): .camera(source)
+        }
+    }
+}
+
+extension Role {
+    var isCamera: Bool { if case .camera = self { true } else { false } }
+}
 
 extension Overlay: Codable {
     /// Saved as its name: "osd", or the camera's.
