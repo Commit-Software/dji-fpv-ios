@@ -321,9 +321,8 @@ extension Flight {
     /// left out of that stretch: it would only flash by. The video and Custom both go by these parts, and they change
     /// where `hides`, which the Hide button goes by, changes its answer.
     func parts(from a: Double, to b: Double, footage: [Overlay: [Run]]) -> [Part] {
-        // Where a picture is hidden or shown again: where `hides` changes its answer. One in the piece's last thousandth
-        // of a second is its end, where the line is on what comes next.
-        let turns = (hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start - sameMoment, $0.end - sameMoment] }.filter { $0 < b - sameMoment }
+        // Where a picture is hidden or shown again: where `hides` changes its answer.
+        let turns = (hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start - sameMoment, $0.end - sameMoment] }
         var parts: [Part] = []
         for (lo, hi) in divided(a, b, at: turns) {
             var here: [Overlay: [Run]] = [:]
@@ -556,9 +555,12 @@ extension Session {
             flights[i].outro?.auto = false
         case .sound, .picture:
             let length = self.clip(clip)?.duration ?? flights[i].end
-            var gaps = [Cut(start: 0, end: length)]
+            // A stretch left out up to the end runs a thousandth of a second past it, as the moment a stretch ends and
+            // the thousandth before it are in what follows (see `within`), and nothing follows the end.
+            let end = length + sameMoment
+            var gaps = [Cut(start: 0, end: end)]
             if let first = pieces.first, let last = pieces.last {
-                gaps = (first.0 > 0.01 ? [Cut(start: 0, end: first.0)] : []) + between + (last.1 < length - 0.01 ? [Cut(start: last.1, end: length)] : [])
+                gaps = (first.0 > 0.01 ? [Cut(start: 0, end: first.0)] : []) + between + (last.1 < length - 0.01 ? [Cut(start: last.1, end: end)] : [])
             }
             if case .picture(let picture) = lane {
                 let hidden = (flights[i].hidden ?? []).filter { $0.picture != picture } + gaps.map { Hide(picture: picture, start: $0.start, end: $0.end) }
