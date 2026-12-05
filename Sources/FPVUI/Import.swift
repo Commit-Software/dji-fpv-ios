@@ -162,9 +162,11 @@ final class Devices: ObservableObject {
         job = Task {
             defer { copying = nil; awake(false); refresh() }
             do {
-                let n = try await Task.detached(priority: .userInitiated) {
+                // A detached task is not cancelled with the one that waits on it, so Stop passes it on.
+                let work = Task.detached(priority: .userInitiated) {
                     try await FPVKit.copy(files) { p in Task { @MainActor in if self.copying != nil { self.copying?.progress = p } } }
-                }.value
+                }
+                let n = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 if let i = known.firstIndex(where: { $0.id == device.id }), let newest = chosen.map(\.day).max() {
                     known[i].lastDay = max(newest, known[i].lastDay ?? "")
                     keep()
