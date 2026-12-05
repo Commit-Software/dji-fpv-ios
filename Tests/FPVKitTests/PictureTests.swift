@@ -369,3 +369,126 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
         #expect(ok && lane(t) == [[0, 10]])
     }
 }
+
+/// Whether AVFoundation takes the video as it is: its drawing covers every moment of it, once.
+@available(macOS 15, *)
+private func valid(_ built: Built) -> Bool {
+    let length = built.composition.duration
+    return built.video.isValid(for: built.composition.tracks, assetDuration: length, timeRange: CMTimeRange(start: .zero, duration: length), validationDelegate: nil)
+}
+
+/// The pictures drawn at a moment, back to front, numbered from the back.
+private func drawn(_ built: Built, at position: Double) -> [Placed] {
+    built.placed(at: position).enumerated().map { i, p in var p = p; p.order = i; return p }
+}
+
+@Test func aCameraWhoseRecordingsOverlapGoesInOnce() async throws {
+    // Two recordings of the Action 4, with sound: from 0 to 15 s and from 14 to 30 s.
+    var session = try await day(seconds: 30, cameras: [(.action4, 15)], sound: true)
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    try await recording("A2.mov", in: session.roots[0], seconds: 16, width: 64, height: 48, sound: true)
+    let second = Clip(root: 0, rel: "A2.mov", kind: .action4, duration: 16, width: 64, height: 48, fps: 5, created: nil, hasAudio: true, proxy: nil)
+    session.clips.append(second)
+    session.pilot?.shots.append(Shot(clip: second.id, source: .action4, begin: 1014))
+    var hidden = session
+    hidden.hide(.camera(.action4), from: 14, to: 15)
+    for edit in [session, hidden] {
+        for quality in [Quality.preview, .final] {
+            let built = try await build(edit, quality: quality)
+            #expect(abs(built.composition.duration.seconds - 30) < 0.01)
+            if #available(macOS 15, *) { #expect(valid(built)) }
+            #expect(built.placed(at: 10).contains { $0.role == .camera(.action4) })
+            #expect(built.placed(at: 20).contains { $0.role == .camera(.action4) })
+            #expect(blanks(built).isEmpty)
+        }
+    }
+    #expect(try await !build(hidden, quality: .final).placed(at: 14.5).contains { $0.role == .camera(.action4) })
+    // And it can be written out.
+    let out = session.roots[0].appendingPathComponent("out.mp4")
+    try await export(try await build(hidden, quality: .final), to: out) { _ in }
+    #expect(abs(try await AVURLAsset(url: out).load(.duration).seconds - 30) < 0.1)
+}
+
+@Test func aPictureHiddenThroughoutIsNotRead() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.hide(.osd, from: 0, to: 20)
+    // The goggle recording can no longer be read; it is not needed.
+    try Data("not a recording".utf8).write(to: session.roots[0].appendingPathComponent("G.mov"))
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        #expect(Set(built.placed(at: 10).map(\.role)) == [.flight, .camera(.action4)])
+    }
+}
+
+@Test func aCameraIsShownForMostOfAStretchWhereAnotherIsHidden() async throws {
+    // A 30 s flight: the Osmo 360 records for its first 2 s, too short to be shown in all of it.
+    var session = try await day(seconds: 30, cameras: [(.action4, 30), (.osmo360, 2)])
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    #expect(try await !build(session, quality: .final).placed(at: 1).contains { $0.role == .camera(.osmo360) })
+    // With the Action 4 hidden for the first 3 s, the Osmo 360 has 2 s of those 3, and is shown there.
+    session.hide(.camera(.action4), from: 0, to: 3)
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        #expect(Set(built.placed(at: 1).map(\.role)) == [.flight, .osd, .camera(.osmo360)])
+        #expect(Set(built.placed(at: 2.5).map(\.role)) == [.flight, .osd])
+        #expect(Set(built.placed(at: 5).map(\.role)) == [.flight, .osd, .camera(.action4)])
+        #expect(blanks(built).isEmpty)
+    }
+}
+
+@Test func theVideoAndTheHideButtonAgreeOnWhereAPictureIsHidden() async throws {
+    // The goggle display is hidden from 8 to 15 s, and the Action 4's picture is trimmed to stop just before 15 s.
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    session.hide(.osd, from: 8, to: 15)
+    session.pilot?.shots[0].drop = 20 - 14.9985
+    let flight = session.flights[0]
+    for quality in [Quality.preview, .final] {
+        let built = try await build(session, quality: quality)
+        for at in [7.997, 7.9985, 7.9995, 8.0005, 10, 14.998, 14.9986, 14.9988, 14.9992, 14.9995, 15.0005, 17] {
+            #expect(built.placed(at: at).contains { $0.role == .osd } == !flight.hides(.osd, at: at), "at \(at)")
+        }
+    }
+}
+
+@Test func customStartsAsThePresetLooksForMostOfTheVideo() async throws {
+    // You in front, with the only camera filming 2 s of a 30 s flight: too short to be shown, so the flight has the
+    // frame's height throughout, in Custom too.
+    var brief = try await day(seconds: 30, cameras: [(.action4, 2)])
+    defer { try? FileManager.default.removeItem(at: brief.roots[0]) }
+    brief.layout = .pilot
+    let preset = try await build(brief, quality: .final)
+    brief.customise(from: .pilot)
+    let custom = try await build(brief, quality: .final)
+    for at in [1.0, 15] { #expect(drawn(custom, at: at) == drawn(preset, at: at), "at \(at)") }
+    // One camera takes over from the other: the Action 4 films the first 15 s and the Osmo 360 the rest. You in front
+    // gives each the frame in turn, and so does Custom.
+    var handoff = try await day(seconds: 30, cameras: [(.action4, 15), (.osmo360, 15)])
+    defer { try? FileManager.default.removeItem(at: handoff.roots[0]) }
+    handoff.pilot?.shots[1].begin = 1015
+    handoff.layout = .pilot
+    let before = try await build(handoff, quality: .final)
+    handoff.customise(from: .pilot)
+    let after = try await build(handoff, quality: .final)
+    #expect(drawn(before, at: 20).first?.role == .camera(.osmo360))
+    for at in [5.0, 20] { #expect(drawn(after, at: at) == drawn(before, at: at), "at \(at)") }
+}
+
+@Test func aPictureBroughtToTheFrontIsInFrontAtEveryMoment() async throws {
+    var session = try await day()
+    defer { try? FileManager.default.removeItem(at: session.roots[0]) }
+    let clip = session.flights[0].clip
+    // Custom starts with the goggle display switched off, so it has no place of its own when it is switched on again.
+    session.flights[0].osd?.enabled = false
+    session.customise(from: .corners)
+    session.flights[0].osd?.enabled = true
+    // Moved to start 40 ms before a stretch where it is hidden, to the end.
+    session.nudge(osdOf: clip, later: 7.96)
+    session.hide(.osd, from: 8, to: 20)
+    session.bringToFront(try #require(session.custom?.first { $0.role == .flight }))
+    let built = try await build(session, quality: .final)
+    #expect(built.placed(at: 7.98).contains { $0.role == .osd })
+    let behind = stride(from: 0.005, to: built.seconds, by: 0.01).filter { built.placed(at: $0).last?.role != .flight }
+    #expect(behind.isEmpty)
+}
