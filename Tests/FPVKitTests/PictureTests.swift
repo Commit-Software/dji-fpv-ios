@@ -452,27 +452,49 @@ private func drawn(_ built: Built, at position: Double) -> [Placed] {
     }
 }
 
-@Test func customStartsAsThePresetLooksForMostOfTheVideo() async throws {
-    // You in front, with the only camera filming 2 s of a 30 s flight: too short to be shown, so the flight has the
-    // frame's height throughout, in Custom too.
+/// Where each picture is drawn at a moment of the video.
+private func places(_ session: Session, at position: Double) async throws -> [Role: CGRect] {
+    Dictionary(uniqueKeysWithValues: try await build(session, quality: .final).placed(at: position).map { ($0.role, $0.rect) })
+}
+
+@Test func customStartsAsThePresetDrawsEveryPictureTheVideoShowsAtOnce() async throws {
+    // One camera takes over from the other: the Action 4 films the first 15 s and the Osmo 360 the rest.
+    var handoff = try await day(seconds: 30, cameras: [(.action4, 15), (.osmo360, 15)])
+    defer { try? FileManager.default.removeItem(at: handoff.roots[0]) }
+    handoff.pilot?.shots[1].begin = 1015
+    // The same pictures with both cameras filming throughout: how each preset draws all of them at once.
+    var both = try await day(seconds: 30, cameras: [(.action4, 30), (.osmo360, 30)])
+    defer { try? FileManager.default.removeItem(at: both.roots[0]) }
+    // Side column: each camera has its own place in the column, wherever it films.
+    both.layout = .column
+    let column = try await places(both, at: 10)
+    var custom = handoff
+    custom.customise(from: .column)
+    #expect(try await places(custom, at: 5) == column.filter { $0.key != .camera(.osmo360) })
+    #expect(try await places(custom, at: 20) == column.filter { $0.key != .camera(.action4) })
+    // You in front: the Action 4 fills the frame, as when both film. The Osmo 360, which You in front then leaves out,
+    // goes where Corners puts it, in front. Corners draws on the flight's 4:3 shape, in the middle of the wide frame.
+    both.layout = .pilot
+    let pilot = try await places(both, at: 10)
+    #expect(pilot[.camera(.action4)] == CGRect(x: 0, y: 0, width: 1, height: 1) && pilot[.camera(.osmo360)] == nil)
+    both.layout = .corners
+    let corner = try #require(try await places(both, at: 10)[.camera(.osmo360)])
+    custom = handoff
+    custom.customise(from: .pilot)
+    #expect(try await places(custom, at: 5) == pilot)
+    let front = try await build(custom, quality: .final).placed(at: 20).last
+    #expect(front?.role == .camera(.osmo360))
+    #expect(close(front?.rect, CGRect(x: 0.125 + corner.minX * 0.75, y: corner.minY, width: corner.width * 0.75, height: corner.height)))
+    // A camera filming 2 s of a 30 s flight is too short to be shown anywhere, so it gets no place, and Custom looks as
+    // You in front does throughout: the flight has the frame's height.
     var brief = try await day(seconds: 30, cameras: [(.action4, 2)])
     defer { try? FileManager.default.removeItem(at: brief.roots[0]) }
     brief.layout = .pilot
     let preset = try await build(brief, quality: .final)
     brief.customise(from: .pilot)
-    let custom = try await build(brief, quality: .final)
-    for at in [1.0, 15] { #expect(drawn(custom, at: at) == drawn(preset, at: at), "at \(at)") }
-    // One camera takes over from the other: the Action 4 films the first 15 s and the Osmo 360 the rest. You in front
-    // gives each the frame in turn, and so does Custom.
-    var handoff = try await day(seconds: 30, cameras: [(.action4, 15), (.osmo360, 15)])
-    defer { try? FileManager.default.removeItem(at: handoff.roots[0]) }
-    handoff.pilot?.shots[1].begin = 1015
-    handoff.layout = .pilot
-    let before = try await build(handoff, quality: .final)
-    handoff.customise(from: .pilot)
-    let after = try await build(handoff, quality: .final)
-    #expect(drawn(before, at: 20).first?.role == .camera(.osmo360))
-    for at in [5.0, 20] { #expect(drawn(after, at: at) == drawn(before, at: at), "at \(at)") }
+    #expect(brief.custom?.contains { $0.role == .camera(.action4) } == false)
+    let seeded = try await build(brief, quality: .final)
+    for at in [1.0, 15] { #expect(drawn(seeded, at: at) == drawn(preset, at: at), "at \(at)") }
 }
 
 @Test func aPictureBroughtToTheFrontIsInFrontAtEveryMoment() async throws {
