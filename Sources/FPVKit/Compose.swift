@@ -374,10 +374,10 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
         try target.insertTimeRange(CMTimeRange(start: time(a), duration: time(b - a)), of: source, at: at + time(a - from))
         return (a - from, b - from)
     }
-    func hear(_ source: AVAssetTrack?, from: Double, length: Double, at: CMTime, limit: Double) throws -> Bool {
-        guard let source else { return false }
+    func hear(_ source: AVAssetTrack?, from: Double, length: Double, at: CMTime, limit: Double) throws -> (Double, Double)? {
+        guard let source else { return nil }
         if sound == nil { sound = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) }
-        return try put(sound!, source, from: from, length: length, at: at, limit: limit) != nil
+        return try put(sound!, source, from: from, length: length, at: at, limit: limit)
     }
     /// Lay in a camera's picture. The full recording of an Osmo 360 has a track for each lens, and
     /// both go in; its small copy has both lenses side by side in one.
@@ -410,70 +410,66 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
             let whole = min(end, main.seconds) - start
             guard whole > 0.1 else { continue }
             marks.append(Mark(flight: flight.clip, outro: false, at: cursor.seconds, start: start, length: whole))
-            // Each picture and the sound go in for the whole piece, hidden or not. `footage` is where in the piece, in
-            // seconds from its start, each picture other than the flight has something to show, and from which recording.
+            // Each picture shown somewhere in the piece goes in once, recording by recording, and so does the sound. The
+            // parts then say where each is drawn, going by what went in: a camera's small copy may stop a little sooner.
             _ = try put(track(.flight), picture, from: start, length: whole, at: cursor, limit: main.seconds)
-            var footage: [Role: [(lo: Double, hi: Double, clip: Clip)]] = [:]
-            if let osd = flight.osd, osd.enabled, let goggles = session.clip(osd.clip) {
+            let planned = session.footage(flight, from: start, to: start + whole)
+            let shown = Set(flight.parts(from: start, to: start + whole, footage: planned).flatMap(\.shown.keys))
+            var footage: [Overlay: [Run]] = [:]
+            if let osd = flight.osd, shown.contains(.osd), let goggles = session.clip(osd.clip) {
                 let found = try await open(goggles, small: false)
-                if let source = found.video.first, let (lo, hi) = try put(track(.osd), source, from: start + osd.offset, length: whole, at: cursor, limit: found.seconds - (osd.drop ?? 0), floor: osd.skip ?? 0) {
-                    footage[.osd] = [(lo, hi, goggles)]
+                for run in planned[.osd] ?? [] {
+                    guard let source = found.video.first,
+                          let (lo, hi) = try put(track(.osd), source, from: run.from + osd.offset, length: run.to - run.from, at: cursor + time(run.from - start),
+                                                 limit: found.seconds - (osd.drop ?? 0), floor: osd.skip ?? 0) else { continue }
+                    footage[.osd, default: []].append(Run(from: run.from + lo, to: run.from + hi, clip: run.clip))
                 }
             }
             if let pilot = session.pilot, let epoch = clip.epoch {
-                var heard: Source? // the sound comes from one camera only
-                for source in pilot.sources {
-                    guard let view = pilot.view(source), view.enabled else { continue }
-                    var runs: [(lo: Double, hi: Double, clip: Clip)] = []
-                    for shot in pilot.shots.sorted(by: { $0.begin < $1.begin }) where shot.source == source {
-                        guard let camera = session.clip(shot.clip) else { continue }
-                        let from = epoch + start - pilot.begin(shot)
-                        guard overlap(from, from + whole, 0, camera.duration) > 0.05 else { continue }
+                // The sound comes from one camera only, and from one recording at a time.
+                var heard: Source?, heardTo = start
+                for source in pilot.sources where pilot.view(source)?.enabled == true {
+                    let shots = pilot.shots.filter { $0.source == source }.sorted { $0.begin < $1.begin }
+                    for run in planned[.camera(source)] ?? [] where shown.contains(.camera(source)) {
+                        guard let shot = shots.first(where: { $0.clip == run.clip }), let camera = session.clip(shot.clip) else { continue }
                         let found = try await open(camera, small: small)
-                        // A trimmed camera's picture starts later or stops sooner; its sound is still used whole.
-                        if let (lo, hi) = try lay(found, source, from: from, length: whole, at: cursor, limit: found.seconds - (shot.drop ?? 0), floor: shot.skip ?? 0) {
-                            runs.append((lo, hi, camera))
+                        if let (lo, hi) = try lay(found, source, from: run.from - (pilot.begin(shot) - epoch), length: run.to - run.from, at: cursor + time(run.from - start),
+                                                  limit: found.seconds - (shot.drop ?? 0), floor: shot.skip ?? 0) {
+                            footage[.camera(source), default: []].append(Run(from: run.from + lo, to: run.from + hi, clip: run.clip))
                         }
-                        if heard == nil || heard == source {
-                            // The sound is laid in only where it has not been cut out of the flight.
-                            for (lo, hi) in flight.audible(from: start, to: start + whole) {
-                                if try hear(found.audio, from: from + lo - start, length: hi - lo, at: cursor + time(lo - start), limit: found.seconds) { heard = source }
+                    }
+                    guard heard == nil || heard == source else { continue }
+                    for shot in shots {
+                        guard let camera = session.clip(shot.clip) else { continue }
+                        let begins = pilot.begin(shot) - epoch
+                        guard overlap(heardTo, start + whole, begins, begins + camera.duration) > 0.05 else { continue }
+                        let found = try await open(camera, small: small)
+                        // A trimmed camera's picture starts later or stops sooner; its sound is still used whole, but only
+                        // where it has not been cut out of the flight.
+                        for (lo, hi) in flight.audible(from: heardTo, to: start + whole) {
+                            if let (_, end) = try hear(found.audio, from: lo - begins, length: hi - lo, at: cursor + time(lo - start), limit: found.seconds) {
+                                (heard, heardTo) = (source, lo + end)
                             }
                         }
                     }
-                    // A camera that ran for only a moment of the piece is left out of it.
-                    if runs.reduce(0, { $0 + $1.hi - $1.lo }) >= min(Tune.minOverlap, whole / 2) { footage[.camera(source)] = runs }
                 }
             }
-            // The piece is drawn in parts that each show the same pictures throughout: it is divided wherever a picture's
-            // footage starts or stops and wherever a picture is hidden or shown again.
-            let hides = (flight.hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start - start, $0.end - start] }
-            var edges = [0.0]
-            for edge in (footage.values.joined().flatMap { [$0.lo, $0.hi] } + hides).sorted() where edge > edges.last! + 0.001 && edge < whole - 0.001 {
-                edges.append(edge)
-            }
-            edges.append(whole)
-            for (a, b) in zip(edges, edges.dropFirst()) {
-                let middle = (a + b) / 2
-                /// The recording a picture shows in this part, if it has footage here and is not hidden.
-                func showing(_ role: Role, _ picture: Overlay) -> Clip? {
-                    flight.hides(picture, at: start + middle) ? nil : footage[role]?.first { $0.lo < middle && middle < $0.hi }?.clip
-                }
+            var at = cursor
+            for part in flight.parts(from: start, to: start + whole, footage: footage) {
+                let ends = part.to < start + whole ? cursor + time(part.to - start) : cursor + time(whole)
+                guard ends > at else { continue }
                 var layers: [Role: LayerSpec] = [.flight: LayerSpec(role: .flight, track: track(.flight).trackID, rect: .zero, cover: false, order: 0)]
-                var insets: [Inset] = [], osdInset: Inset?
-                if let osd = flight.osd, let goggles = showing(.osd, .osd) {
-                    osdInset = Inset(role: .osd, aspect: goggles.aspect, corner: osd.corner, size: osd.size)
-                    layers[.osd] = LayerSpec(role: .osd, track: track(.osd).trackID, rect: .zero, cover: true, order: 0,
-                                             picture: pictureCrop(goggles: goggles, flight: clip))
+                if let goggles = part.shown[.osd].flatMap(session.clip) {
+                    layers[.osd] = LayerSpec(role: .osd, track: track(.osd).trackID, rect: .zero, cover: true, order: 0, picture: pictureCrop(goggles: goggles, flight: clip))
                 }
                 if let pilot = session.pilot, let epoch = clip.epoch {
                     for source in pilot.sources {
-                        guard let view = pilot.view(source), let camera = showing(.camera(source), .camera(source)) else { continue }
-                        insets.append(Inset(role: .camera(source), aspect: view.aspect, corner: view.corner, size: view.size))
+                        guard let view = pilot.view(source), let camera = part.shown[.camera(source)].flatMap(session.clip) else { continue }
                         layers[.camera(source)] = LayerSpec(role: .camera(source), track: track(.camera(source)).trackID, rect: .zero, cover: true, order: 0,
-                                                            lens: lens(source, camera, clockAtStart: epoch + start + a - pilot.shift - view.shift))
+                                                            lens: lens(source, camera, clockAtStart: epoch + part.from - pilot.shift - view.shift))
                     }
                 }
+                let (osdInset, insets) = session.insets(part.shown, in: flight)
                 let (shape, placed) = arrange(session.layout, flight: clip.aspect, osd: osdInset, cameras: insets, custom: session.custom ?? [])
                 canvas = shape
                 let specs = placed.compactMap { p -> LayerSpec? in
@@ -481,7 +477,8 @@ public func build(_ session: Session, quality: Quality) async throws -> Built {
                     (spec.rect, spec.cover, spec.order) = (p.rect, p.cover, p.order)
                     return spec
                 }
-                instructions.append(SceneInstruction(timeRange: CMTimeRange(start: cursor + time(a), end: cursor + time(b)), layers: specs))
+                instructions.append(SceneInstruction(timeRange: CMTimeRange(start: at, end: ends), layers: specs))
+                at = ends
             }
             cursor = cursor + time(whole)
         }

@@ -297,6 +297,87 @@ extension Session {
     }
 }
 
+// MARK: - Which pictures are shown when
+
+/// A stretch of a flight, on its clock, where one of the other pictures has footage, and the recording it comes from.
+struct Run: Hashable, Sendable {
+    var from: Double
+    var to: Double
+    var clip: String
+}
+
+/// A part of a piece of a flight that shows the same pictures throughout, on the flight's clock, with the recording
+/// each of the other pictures comes from there.
+struct Part: Hashable, Sendable {
+    var from: Double
+    var to: Double
+    var shown: [Overlay: String]
+}
+
+extension Flight {
+    /// The parts a piece of the flight, from `a` to `b` on its clock, is drawn in, given where each of the other pictures
+    /// has footage. A picture is shown where it has footage and is not hidden. A camera with footage for less than 3 s
+    /// of a stretch between the moments any picture is hidden or shown again, or for less than half of a shorter one, is
+    /// left out of that stretch: it would only flash by. The video and Custom both go by these parts, and they change
+    /// where `hides`, which the Hide button goes by, changes its answer.
+    func parts(from a: Double, to b: Double, footage: [Overlay: [Run]]) -> [Part] {
+        // Where a picture is hidden or shown again: where `hides` changes its answer. One in the piece's last thousandth
+        // of a second is its end, where the line is on what comes next.
+        let turns = (hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start - sameMoment, $0.end - sameMoment] }.filter { $0 < b - sameMoment }
+        var parts: [Part] = []
+        for (lo, hi) in divided(a, b, at: turns) {
+            var here: [Overlay: [Run]] = [:]
+            for (picture, runs) in footage where !hides(picture, at: (lo + hi) / 2) {
+                let inside = runs.compactMap { run in min(hi, run.to) > max(lo, run.from) ? Run(from: max(lo, run.from), to: min(hi, run.to), clip: run.clip) : nil }
+                let seconds = inside.reduce(0) { $0 + $1.to - $1.from }
+                if case .camera = picture, seconds < min(Tune.minOverlap, (hi - lo) / 2) { continue }
+                here[picture] = inside
+            }
+            for (from, to) in divided(lo, hi, at: here.values.joined().flatMap { [$0.from, $0.to] }) {
+                let middle = (from + to) / 2
+                let shown = here.compactMapValues { runs in runs.first { $0.from < middle && middle < $0.to }?.clip }
+                if parts.last?.shown == shown { parts[parts.count - 1].to = to } else { parts.append(Part(from: from, to: to, shown: shown)) }
+            }
+        }
+        return parts
+    }
+}
+
+/// The stretch from `a` to `b` divided at the moments given that fall inside it.
+private func divided(_ a: Double, _ b: Double, at moments: [Double]) -> [(Double, Double)] {
+    let inside = Set(moments.filter { $0 > a && $0 < b }).sorted()
+    return Array(zip([a] + inside, inside + [b]))
+}
+
+extension Session {
+    /// Where each of the other pictures has footage in a stretch of a flight: switched on, from where each of its
+    /// recordings starts to where it stops, less what was trimmed off. Where two recordings of one camera overlap, the
+    /// later starts where the earlier stops. Less than 50 ms of one is left out.
+    func footage(_ flight: Flight, from a: Double, to b: Double) -> [Overlay: [Run]] {
+        var footage: [Overlay: [Run]] = [:]
+        for bar in overlays(flight, from: a, to: b).sorted(by: { $0.kept.0 < $1.kept.0 }) {
+            guard let (lo, hi) = bar.shown else { continue }
+            let from = max(lo, footage[bar.kind]?.last?.to ?? lo)
+            if hi - from > 0.05 { footage[bar.kind, default: []].append(Run(from: from, to: hi, clip: bar.recording)) }
+        }
+        return footage
+    }
+
+    /// The parts a piece of a flight is drawn in, from its recordings as the edit has them.
+    func parts(_ flight: Flight, from a: Double, to b: Double) -> [Part] {
+        flight.parts(from: a, to: b, footage: footage(flight, from: a, to: b))
+    }
+
+    /// The goggle display and the cameras shown in a part of a flight, as the layouts take them.
+    func insets(_ shown: [Overlay: String], in flight: Flight) -> (osd: Inset?, cameras: [Inset]) {
+        let osd = flight.osd.flatMap { o in shown[.osd].flatMap(clip).map { Inset(role: .osd, aspect: $0.aspect, corner: o.corner, size: o.size) } }
+        let cameras = pilot.map { p in
+            p.sources.compactMap { s in p.view(s).flatMap { v in shown[.camera(s)] == nil ? nil : Inset(role: .camera(s), aspect: v.aspect, corner: v.corner, size: v.size) } }
+        } ?? []
+        return (osd, cameras)
+    }
+}
+
 // MARK: - Edits the editor makes
 
 extension Session {
@@ -470,7 +551,7 @@ extension Session {
     private func piece(_ clip: String, at time: Double, lane: Lane) -> (pieces: [(Double, Double)], index: Int)? {
         let found = pieces(lane, of: clip)
         return found.indices.first { i in
-            within(time, from: found[i].0, to: found[i].1) || i == found.count - 1 && abs(time - found[i].1) <= 0.001
+            within(time, from: found[i].0, to: found[i].1) || i == found.count - 1 && abs(time - found[i].1) <= sameMoment
         }.map { (found, $0) }
     }
 

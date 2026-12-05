@@ -104,9 +104,12 @@ func stretches(from start: Double, to end: Double, without cuts: [Cut]) -> [(Dou
     return out
 }
 
+/// Moments this close count as the same: the line is placed on the player's clock, which counts in 600ths of a second.
+let sameMoment = 0.001
+
 /// Whether a moment is in the stretch from `start` to `end`: the moment it starts is in it, and the moment it ends is
-/// in what follows. Moments a thousandth of a second apart count as the same.
-func within(_ time: Double, from start: Double, to end: Double) -> Bool { time >= start - 0.001 && time < end - 0.001 }
+/// in what follows. So it takes in from a thousandth of a second before its start to a thousandth before its end.
+func within(_ time: Double, from start: Double, to end: Double) -> Bool { time >= start - sameMoment && time < end - sameMoment }
 
 public struct Cut: Codable, Hashable, Sendable {
     public var start: Double
