@@ -298,7 +298,7 @@ public func carryOver(old: Session, fresh: Session) -> Session {
         guard let before = old.flights.first(where: { $0.clip == next.flights[i].clip }) else { continue }
         if !next.flights[i].note.isEmpty { continue } // still nothing to use in it
         next.flights[i].keep = before.keep
-        next.flights[i].silent = before.silent
+        (next.flights[i].silent, next.flights[i].hidden) = (before.silent, before.hidden)
         if let was = before.osd, var osd = next.flights[i].osd {
             (osd.corner, osd.size, osd.enabled, osd.skip, osd.drop) = (was.corner, was.size, was.enabled, was.skip, was.drop)
             if was.offset != was.autoOffset { osd.offset = was.offset }

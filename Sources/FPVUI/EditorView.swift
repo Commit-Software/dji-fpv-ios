@@ -296,6 +296,10 @@ struct EditorView: View {
                 }
             }
         }
+        if hasOsd || session.pilot != nil {
+            Text("To leave a picture out for part of a flight, tap its track on the timeline, Split it at the line, and Hide that part.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 
     // MARK: Sound

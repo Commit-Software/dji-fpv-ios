@@ -127,12 +127,12 @@ final class EditorModel: ObservableObject {
 
     enum CutKind { case split, trimStart, trimEnd, delete }
 
-    /// Cut the piece under the line.
-    /// `sound` cuts the flight's sound there, leaving the picture as it is.
-    func cut(_ kind: CutKind, sound: Bool = false) {
+    /// Cut the piece under the line: of the flight or the talking, or of another `lane` of the flight, its sound
+    /// or one of the other pictures, leaving the flight's picture as it is.
+    func cut(_ kind: CutKind, in lane: Lane? = nil) {
         guard let built, let mark = built.mark(at: playhead.time) else { return }
-        if sound, mark.outro { say("The talking keeps its own sound. Cut the talking itself."); return }
-        let lane: Lane = sound ? .sound : mark.outro ? .talk : .flight
+        if lane != nil, mark.outro { say(lane == .sound ? "The talking keeps its own sound. Cut the talking itself." : "The talking shows only you. Cut the talking itself."); return }
+        let lane = lane ?? (mark.outro ? .talk : .flight)
         player.pause()
         let time = mark.start + min(max(0, playhead.time - mark.at), mark.length)
         var next = session
@@ -144,13 +144,25 @@ final class EditorModel: ObservableObject {
         case .delete: done = next.removePiece(mark.flight, at: time, in: lane)
         }
         guard done else {
-            say(sound && kind != .split ? "There is no sound to cut here." : "Move the line further into the piece first.")
+            say(lane == .sound && kind != .split ? "There is no sound to cut here." : "Move the line further into the piece first.")
             return
         }
-        if kind == .delete, !sound { landing = mark.at }
+        if kind == .delete, lane == .flight || lane == .talk { landing = mark.at }
         (stamp, quick) = (.distantPast, true)
         session = next
-        if kind == .delete { say(sound ? "Sound removed here. Undo brings it back." : "Deleted. Undo brings it back.") }
+        if kind == .delete {
+            say(lane == .sound ? "Sound removed here. Undo brings it back." : lane == .flight || lane == .talk ? "Deleted. Undo brings it back." : "Hidden here. Show brings it back.")
+        }
+    }
+
+    /// Leave a picture out of the piece of its track under the line, or show it again where it was left out.
+    func hide(_ picture: Overlay) {
+        if let here, !here.outro, session.flights.first(where: { $0.clip == here.flight })?.hides(picture, at: here.time) == true {
+            player.pause()
+            edit { _ = $0.unhide(picture, flight: here.flight, at: here.time) }
+        } else {
+            cut(.delete, in: .picture(picture))
+        }
     }
 
     func say(_ text: String) {
@@ -302,8 +314,10 @@ final class EditorModel: ObservableObject {
                                 // A sound file to try with, from the folder named in FPV_MUSIC.
                                 if let path = ProcessInfo.processInfo.environment["FPV_MUSIC"] { await addMusic(from: URL(fileURLWithPath: path)) }
                             case "musicLater": if let by = parts.last.flatMap({ Double($0) }) { edit { s in let at = max(0, (s.music?.at ?? 0) + by); s.music?.at = at } }
-                            case "soundSplit": cut(.split, sound: true)
-                            case "soundDelete": cut(.delete, sound: true)
+                            case "soundSplit": cut(.split, in: .sound)
+                            case "soundDelete": cut(.delete, in: .sound)
+                            case "gogglesSplit": cut(.split, in: .picture(.osd))
+                            case "gogglesHide": hide(.osd)
                             case "slideGoggles": if let mark = built?.mark(at: playhead.time), let by = parts.last.flatMap({ Double($0) }) { edit { $0.nudge(osdOf: mark.flight, later: by) } }
                             case "slideCamera": if let by = parts.last.flatMap({ Double($0) }) { edit { $0.nudge(.action4, later: by, together: false) } }
                             case "dragEnd": if let mark = built?.mark(at: playhead.time), let by = parts.last.flatMap({ Double($0) }) { moveEdge(mark, start: false, to: mark.start + mark.length + by) }

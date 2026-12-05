@@ -26,6 +26,9 @@ decisions. It uses AVFoundation and Core Image only; there is no ffmpeg and noth
   anywhere on it. D-Log M recordings are colour corrected with DJI's look.
 - The picture in the editor is drawn live from the edit, so changes show at once. Nothing is
   rendered until you press Make the video.
+- The goggle display or a camera can be left out for part of a flight: select its track on the
+  timeline, Split it at the line and Hide that part. Where it is hidden the layout carries on as if
+  it were not recording.
 
 Not in it yet: vlogs, Shorts, music, blurring people, cuts inside a flight (the engine handles
 cuts; there is no control for them).

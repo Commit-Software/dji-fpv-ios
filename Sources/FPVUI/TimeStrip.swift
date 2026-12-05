@@ -161,6 +161,14 @@ struct TimeStrip: View {
             }
         }
         init(_ kind: Overlay) { if case .camera(let source) = kind { self = .camera(source) } else { self = .goggles } }
+        /// The picture it shows, for the goggle display's track and the cameras'.
+        var picture: Overlay? {
+            switch self {
+            case .goggles: .osd
+            case .camera(let source): .camera(source)
+            case .sound, .music: nil
+            }
+        }
     }
 
     private let ruler = 18.0
@@ -383,6 +391,30 @@ struct TimeStrip: View {
                             fill(pictures, image, in: CGRect(x: place(bar.whole.0 + later + tile.grid), y: rowY(row), width: each + 0.5, height: thin))
                         }
                         pictures.fill(Path(CGRect(x: solid.minX, y: solid.maxY - 3, width: solid.width, height: 3)), with: .color(track.color))
+                        // Where it is hidden: dimmed and struck through. Where it was split: a dark line.
+                        for hide in flight.hidden ?? [] where hide.picture == bar.kind {
+                            if hide.end <= hide.start {
+                                if hide.start > shown.0, hide.start < shown.1 {
+                                    pictures.fill(Path(CGRect(x: place(hide.start) - 1, y: solid.minY, width: 2, height: thin)), with: .color(.black.opacity(0.8)))
+                                }
+                                continue
+                            }
+                            let (lo, hi) = (max(shown.0, hide.start), min(shown.1, hide.end))
+                            guard hi > lo else { continue }
+                            let dim = CGRect(x: place(lo), y: solid.minY, width: (hi - lo) * perSecond, height: thin)
+                            var struck = pictures
+                            struck.clip(to: Path(dim))
+                            struck.fill(Path(dim), with: .color(.black.opacity(0.62)))
+                            var lines = Path()
+                            var at = dim.minX - thin
+                            while at < dim.maxX { lines.move(to: CGPoint(x: at, y: dim.maxY)); lines.addLine(to: CGPoint(x: at + thin, y: dim.minY)); at += 7 }
+                            struck.stroke(lines, with: .color(track.color.opacity(0.75)), lineWidth: 1.5)
+                            let seen = (max(dim.minX, 0), min(dim.maxX, size.width))
+                            if seen.1 - seen.0 > 56 {
+                                struck.draw(Text("Hidden").font(.system(size: 9, weight: .bold)).foregroundStyle(.white),
+                                            at: CGPoint(x: (seen.0 + seen.1) / 2, y: dim.midY))
+                            }
+                        }
                         context.stroke(shape, with: .color(held || chosen ? .white : track.color), lineWidth: held ? 2 : chosen ? 1.5 : 1)
                         // A selected track has a handle at each end of what is shown, to trim it.
                         if chosen, mark == current, slide == nil {
@@ -741,10 +773,15 @@ struct TimeStrip: View {
                 tool("Split", "scissors") { act(.split) }
                 tool("Trim start", "arrow.right.to.line") { act(.trimStart) }
                 tool("Trim end", "arrow.left.to.line") { act(.trimEnd) }
-                tool("Delete", "trash") { act(.delete) }
+                if let picture = selected?.picture {
+                    let hidden = model.here.flatMap { here in model.session.flights.first { $0.clip == here.flight }?.hides(picture, at: here.time) } ?? false
+                    tool(hidden ? "Show" : "Hide", hidden ? "eye" : "eye.slash") { model.hide(picture) }
+                } else {
+                    tool("Delete", "trash") { act(.delete) }
+                }
             }
             .disabled(model.built == nil)
-            Text(model.hint ?? (selected.map { $0 == .music ? "Drag your sound to move it. Trim start and Trim end cut it at the line." : $0 == .sound ? "The buttons now cut the sound at the line. Tap the Sound track again when done." : "Drag the \($0.name) track to move it, or its white ends to trim it. Tap it again when done." } ?? "Drag the yellow ends to trim. Hold a flight to move it. Tap a coloured track to select it."))
+            Text(model.hint ?? (selected.map { $0 == .music ? "Drag your sound to move it. Trim start and Trim end cut it at the line." : $0 == .sound ? "The buttons now cut the sound at the line. Tap the Sound track again when done." : "Drag the \($0.name) track to move it, or its white ends to trim it. Split and Hide leave out a part." } ?? "Drag the yellow ends to trim. Hold a flight to move it. Tap a coloured track to select it."))
                 .font(.caption2).foregroundStyle(model.hint == nil ? .gray : .yellow).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 10)
         }
     }
@@ -754,7 +791,7 @@ struct TimeStrip: View {
     private func act(_ kind: EditorModel.CutKind) {
         switch selected {
         case nil: model.cut(kind)
-        case .sound: model.cut(kind, sound: true)
+        case .sound: model.cut(kind, in: .sound)
         case .music:
             guard var music = model.session.music else { return }
             let line = playhead.time
@@ -775,11 +812,12 @@ struct TimeStrip: View {
             }
             model.edit { $0.music = music }
         case .goggles, .camera:
+            if kind == .split, let picture = selected?.picture { model.cut(.split, in: .picture(picture)); return }
             guard kind == .trimStart || kind == .trimEnd, let track = selected, let built = model.built,
                   let mark = built.mark(at: playhead.time), !mark.outro,
                   let flight = model.session.flights.first(where: { $0.clip == mark.flight }),
                   let bar = model.session.overlays(flight, from: mark.start, to: mark.start + mark.length).first(where: { Track($0.kind) == track }) else {
-                model.say(kind == .split || kind == .delete ? "This picture can be trimmed here, or switched off under Pictures." : "It has no picture at this moment.")
+                model.say("It has no picture at this moment.")
                 return
             }
             let time = mark.start + min(max(0, playhead.time - mark.at), mark.length)

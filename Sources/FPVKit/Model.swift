@@ -108,6 +108,14 @@ public struct Cut: Codable, Hashable, Sendable {
     public var end: Double
 }
 
+/// A stretch where one picture is left out, on the flight clip's clock. One of no length leaves nothing out
+/// but divides the picture's track in two there.
+public struct Hide: Codable, Hashable, Sendable {
+    public var picture: Overlay
+    public var start: Double
+    public var end: Double
+}
+
 public struct Flight: Codable, Identifiable, Hashable, Sendable {
     public var id: String { clip }
     public var clip: String
@@ -120,10 +128,24 @@ public struct Flight: Codable, Identifiable, Hashable, Sendable {
     public var outro: Outro?
     /// Stretches of the flight, on its clip's clock, where the sound is left out.
     public var silent: [Cut]?
+    /// Stretches of the flight, on its clip's clock, where the goggle display or a camera is left out.
+    public var hidden: [Hide]?
 
     /// Where the sound is on, within a stretch of the flight.
     public func audible(from a: Double, to b: Double) -> [(Double, Double)] {
         stretches(from: a, to: b, without: silent ?? []).filter { $0.1 - $0.0 > 0.02 }
+    }
+
+    /// Whether a picture is left out at a moment of the flight. It is then shown as if it were not recording.
+    public func hides(_ picture: Overlay, at time: Double) -> Bool {
+        hidden?.contains { $0.picture == picture && $0.start < time && time < $0.end } ?? false
+    }
+
+    /// A stretch of the flight in parts, divided wherever a picture is left out or comes back, so each part
+    /// shows the same pictures throughout.
+    public func scenes(from a: Double, to b: Double) -> [(Double, Double)] {
+        let edges = Set((hidden ?? []).filter { $0.end > $0.start }.flatMap { [$0.start, $0.end] }).filter { $0 > a + 0.05 && $0 < b - 0.05 }.sorted()
+        return Array(zip([a] + edges, edges + [b]))
     }
 
     /// The stretches that are used, in seconds of the flight clip.

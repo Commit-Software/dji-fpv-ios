@@ -351,9 +351,11 @@ extension Session {
 public let shortestPiece = 0.2
 
 /// The things on the timeline that are made of pieces and can be split, trimmed and have pieces removed:
-/// a flight's picture, the pilot talking after it, and the flight's sound.
+/// a flight's picture, the pilot talking after it, the flight's sound, and the goggle display or a camera
+/// alongside it, where a removed piece is left out of the picture.
 public enum Lane: Hashable, Sendable {
     case flight, talk, sound
+    case picture(Overlay)
     /// The shortest piece worth keeping.
     var least: Double { self == .talk ? 1 : shortestPiece }
 }
@@ -366,11 +368,14 @@ extension Session {
         case .flight: return flight.pieces
         case .talk: return flight.outro.map { $0.enabled ? $0.pieces : [] } ?? []
         case .sound: return stretches(from: 0, to: self.clip(clip)?.duration ?? flight.end, without: flight.silent ?? [])
+        case .picture(let picture):
+            let hidden = (flight.hidden ?? []).filter { $0.picture == picture }.map { Cut(start: $0.start, end: $0.end) }
+            return stretches(from: 0, to: self.clip(clip)?.duration ?? flight.end, without: hidden)
         }
     }
 
     /// Keep exactly these pieces of a lane. A flight with none left is unticked, not lost; talking with
-    /// none left is turned off; sound with none left is silent throughout.
+    /// none left is turned off; sound with none left is silent throughout, and a picture hidden throughout.
     mutating func setPieces(_ clip: String, _ pieces: [(Double, Double)], lane: Lane = .flight) {
         guard let i = flights.firstIndex(where: { $0.clip == clip }) else { return }
         let between = zip(pieces, pieces.dropFirst()).map { Cut(start: $0.0.1, end: $0.1.0) }
@@ -384,12 +389,28 @@ extension Session {
             flights[i].outro?.end = last.1
             flights[i].outro?.cuts = between.isEmpty ? nil : between
             flights[i].outro?.auto = false
-        case .sound:
+        case .sound, .picture:
             let length = self.clip(clip)?.duration ?? flights[i].end
-            guard let first = pieces.first, let last = pieces.last else { flights[i].silent = [Cut(start: 0, end: length)]; return }
-            let quiet = (first.0 > 0.01 ? [Cut(start: 0, end: first.0)] : []) + between + (last.1 < length - 0.01 ? [Cut(start: last.1, end: length)] : [])
-            flights[i].silent = quiet.isEmpty ? nil : quiet
+            var gaps = [Cut(start: 0, end: length)]
+            if let first = pieces.first, let last = pieces.last {
+                gaps = (first.0 > 0.01 ? [Cut(start: 0, end: first.0)] : []) + between + (last.1 < length - 0.01 ? [Cut(start: last.1, end: length)] : [])
+            }
+            if case .picture(let picture) = lane {
+                let hidden = (flights[i].hidden ?? []).filter { $0.picture != picture } + gaps.map { Hide(picture: picture, start: $0.start, end: $0.end) }
+                flights[i].hidden = hidden.isEmpty ? nil : hidden
+            } else {
+                flights[i].silent = gaps.isEmpty ? nil : gaps
+            }
         }
+    }
+
+    /// Show a picture again over the stretch of a flight it was left out of around a moment.
+    @discardableResult
+    public mutating func unhide(_ picture: Overlay, flight clip: String, at time: Double) -> Bool {
+        guard let i = flights.firstIndex(where: { $0.clip == clip }), flights[i].hides(picture, at: time) else { return false }
+        let kept = (flights[i].hidden ?? []).filter { !($0.picture == picture && $0.start < time && time < $0.end) }
+        flights[i].hidden = kept.isEmpty ? nil : kept
+        return true
     }
 
     private func piece(_ clip: String, at time: Double, lane: Lane) -> (pieces: [(Double, Double)], index: Int)? {
@@ -550,6 +571,26 @@ extension Session {
 
 /// One of the pictures shown with the flight.
 public enum Overlay: Hashable, Sendable { case osd, camera(Source) }
+
+extension Overlay: Codable {
+    /// Saved as its name: "osd", or the camera's.
+    public init(from decoder: Decoder) throws {
+        let name = try decoder.singleValueContainer().decode(String.self)
+        if name == "osd" { self = .osd; return }
+        guard let source = Source(rawValue: name) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No picture is called \(name)."))
+        }
+        self = .camera(source)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var saved = encoder.singleValueContainer()
+        switch self {
+        case .osd: try saved.encode("osd")
+        case .camera(let source): try saved.encode(source.rawValue)
+        }
+    }
+}
 
 /// One recording on one of the thin tracks, against a stretch of a flight. All times are on the flight's clock.
 public struct OverlayBar: Sendable {
