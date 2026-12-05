@@ -441,14 +441,18 @@ extension Session {
     @discardableResult
     public mutating func unhide(_ picture: Overlay, flight clip: String, at time: Double) -> Bool {
         guard let i = flights.firstIndex(where: { $0.clip == clip }), flights[i].hides(picture, at: time) else { return false }
-        let kept = (flights[i].hidden ?? []).filter { !($0.picture == picture && $0.start < time && time < $0.end) }
+        let kept = (flights[i].hidden ?? []).filter { !($0.picture == picture && within(time, from: $0.start, to: $0.end)) }
         flights[i].hidden = kept.isEmpty ? nil : kept
         return true
     }
 
+    /// The piece a moment is in. Where one piece ends and the next starts, or a hidden or silent stretch starts, the
+    /// moment is in what starts there; only the end of the last piece is in it.
     private func piece(_ clip: String, at time: Double, lane: Lane) -> (pieces: [(Double, Double)], index: Int)? {
         let found = pieces(lane, of: clip)
-        return found.firstIndex { time >= $0.0 - 0.001 && time <= $0.1 + 0.001 }.map { (found, $0) }
+        return found.indices.first { i in
+            within(time, from: found[i].0, to: found[i].1) || i == found.count - 1 && abs(time - found[i].1) <= 0.001
+        }.map { (found, $0) }
     }
 
     /// Cut a piece in two at a moment on the flight's clock. Nothing is removed; each half can then be

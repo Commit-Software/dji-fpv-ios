@@ -308,3 +308,26 @@ private func close(_ a: CGRect?, _ b: CGRect) -> Bool {
     session.hide(.camera(.action4), from: 4, to: 8)
     #expect(heard(try await build(session, quality: .final)) == before)
 }
+
+@Test func aHiddenStretchRunsFromItsStartUpToItsEnd() {
+    let quad = Clip(root: 0, rel: "Q/F.MP4", kind: .flight, duration: 20, width: 4, height: 3, fps: 30, created: nil, hasAudio: false, proxy: nil)
+    let fresh = Session(id: "t", name: "t", created: Date(timeIntervalSince1970: 0), clips: [quad], flights: [Flight(clip: quad.id, start: 0, end: 20, keep: true)], pilot: nil, layout: .corners)
+    let goggles = Lane.picture(.osd)
+    var s = fresh
+    s.hide(.osd, from: 8, to: 15)
+    func lane(_ s: Session) -> [[Double]] { s.pieces(goggles, of: quad.id).map { [$0.0, $0.1] } }
+    // The moment it starts is hidden, as the video shows it; the moment it ends is shown.
+    #expect(s.flights[0].hides(.osd, at: 8) && s.flights[0].hides(.osd, at: 14.9))
+    #expect(!s.flights[0].hides(.osd, at: 15) && !s.flights[0].hides(.osd, at: 7.9))
+    // Show with the line at its start brings back that stretch, and nothing else changes.
+    do { var t = s; let ok = t.unhide(.osd, flight: quad.id, at: 8); #expect(ok && lane(t) == [[0, 20]]) }
+    // Hide with the line at its end hides what comes after, not what is before.
+    do { var t = s; let ok = t.removePiece(quad.id, at: 15, in: goggles); #expect(ok && lane(t) == [[0, 8]]) }
+    // Split at the line, then Hide: the part from the line on is hidden.
+    do {
+        var t = fresh
+        _ = t.split(quad.id, at: 10, in: goggles)
+        let ok = t.removePiece(quad.id, at: 10, in: goggles)
+        #expect(ok && lane(t) == [[0, 10]])
+    }
+}

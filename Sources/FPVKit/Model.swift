@@ -104,6 +104,10 @@ func stretches(from start: Double, to end: Double, without cuts: [Cut]) -> [(Dou
     return out
 }
 
+/// Whether a moment is in the stretch from `start` to `end`: the moment it starts is in it, and the moment it ends is
+/// in what follows. Moments a thousandth of a second apart count as the same.
+func within(_ time: Double, from start: Double, to end: Double) -> Bool { time >= start - 0.001 && time < end - 0.001 }
+
 public struct Cut: Codable, Hashable, Sendable {
     public var start: Double
     public var end: Double
@@ -139,7 +143,7 @@ public struct Flight: Codable, Identifiable, Hashable, Sendable {
 
     /// Whether a picture is left out at a moment of the flight. It is then shown as if it were not recording.
     public func hides(_ picture: Overlay, at time: Double) -> Bool {
-        hidden?.contains { $0.picture == picture && $0.start < time && time < $0.end } ?? false
+        hidden?.contains { $0.picture == picture && within(time, from: $0.start, to: $0.end) } ?? false
     }
 
     /// The stretches that are used, in seconds of the flight clip.
